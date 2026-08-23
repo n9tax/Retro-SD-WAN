@@ -726,10 +726,28 @@ def api_phones_discover():
     return jsonify({"phones": found})
 
 
+def _lan_ip():
+    """This machine's primary LAN IP (the address phones/routers can reach),
+    never loopback — used when the requester-seen host is localhost."""
+    import socket
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))     # no packets sent; just picks the egress iface
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return socket.gethostbyname(socket.gethostname())
+
+
 def _app_url():
     """This app's address as reachable by phones: requester-seen host, but
-    ALWAYS with our listen port (IOS's http client omits it from Host:)."""
+    ALWAYS with our listen port (IOS's http client omits it from Host:).
+    Falls back to the LAN IP when accessed via localhost so the URL baked
+    into phone profiles is never 127.0.0.1."""
     host = request.host.split(":")[0]
+    if host in ("127.0.0.1", "localhost", "::1", ""):
+        host = load_settings().get("app_host") or _lan_ip()
     return f"{host}:{load_settings()['listen']['port']}"
 
 
