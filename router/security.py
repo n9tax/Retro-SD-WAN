@@ -73,8 +73,10 @@ def generate_password_commands(what):
 
 
 def generate_ssh_commands(domain, modulus=2048, transport="ssh telnet",
-                          need_domain=True):
-    """Enable SSHv2. transport: what vtys should accept afterwards."""
+                          need_domain=True, have_keys=False):
+    """Enable SSHv2. transport: what vtys should accept afterwards.
+    have_keys: RSA keys already exist — keep them (regenerating changes the
+    host key and upsets every client's known_hosts)."""
     if transport not in ("ssh", "telnet", "ssh telnet", "all"):
         raise ValidationError("bad transport choice")
     if int(modulus) not in (1024, 2048, 4096):
@@ -84,8 +86,9 @@ def generate_ssh_commands(domain, modulus=2048, transport="ssh telnet",
         if not re.match(r"^[A-Za-z0-9.-]+$", domain or ""):
             raise ValidationError("a domain name is required for SSH keys")
         cmds.append(f"ip domain name {domain}")
+    if not have_keys:
+        cmds.append(f"crypto key generate rsa general-keys modulus {modulus}")
     cmds += [
-        f"crypto key generate rsa general-keys modulus {modulus}",
         "ip ssh version 2",
         "ip ssh time-out 60",
         "line vty 0 15",

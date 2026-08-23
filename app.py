@@ -1148,11 +1148,14 @@ def api_security_apply():
     elif section == "ssh":
         parsed = parsed_or_refresh(dev)
         aud = secmod.audit(parsed)
+        keyinfo = hub.session(dev).run("show crypto key mypubkey rsa", timeout=30)
+        have_keys = "Key name" in keyinfo or "Key Data" in keyinfo
         cmds = secmod.generate_ssh_commands(
             body.get("domain") or aud.get("domain_name"),
             modulus=body.get("modulus", 2048),
             transport=body.get("transport", "ssh telnet"),
-            need_domain=not aud.get("domain_name") or bool(body.get("domain")))
+            need_domain=not aud.get("domain_name") or bool(body.get("domain")),
+            have_keys=have_keys)
     elif section == "acl":
         if body.get("remove"):
             cmds = secmod.generate_acl_remove()
