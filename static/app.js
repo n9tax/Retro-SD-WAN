@@ -853,12 +853,44 @@ $("#phone-scan").addEventListener("click", (e) =>
 // ---------- extension grid (dashboard) ----------
 let extTimer = null;
 let extBusy = false;
+let swDashBusy = false;
+async function loadSwitchDash() {
+  if (swDashBusy) return;
+  swDashBusy = true;
+  try {
+    const d = await api("/api/switch/overview");
+    const up = d.ports.filter((p) => p.status === "connected");
+    const poeOn = d.ports.filter((p) => p.poe_oper === "on");
+    const watts = poeOn.reduce((s, p) => s + (p.poe_power || 0), 0);
+    const errs = d.ports.filter((p) => p.status === "err-disabled");
+    const card = (k, v) =>
+      `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`;
+    $("#sw-dash-cards").innerHTML =
+      card("Ports up", `${up.length} / ${d.ports.length}`) +
+      card("PoE devices", poeOn.length) +
+      card("PoE draw", watts.toFixed(1) + " W") +
+      card("VLANs", d.vlans.length) +
+      (errs.length ? card("err-disabled!", errs.map((p) => p.port).join(" ")) : "");
+    $("#sw-dash-poe").textContent = poeOn.length
+      ? "Powered: " + poeOn.map((p) =>
+          `${p.port} ${p.poe_device && p.poe_device !== "n/a" ? p.poe_device : ""} (${(p.poe_power || 0).toFixed(1)}W)`).join(" · ")
+      : "";
+  } finally {
+    swDashBusy = false;
+  }
+}
+$("#sw-dash-refresh").addEventListener("click", (e) => busy(e.target, loadSwitchDash));
+
 async function loadExtGrid() {
-  if (deviceRole() !== "router") {
-    $("#ext-grid-panel").style.display = "none";
+  const isRouter = deviceRole() === "router";
+  $("#ext-grid-panel").style.display = isRouter ? "" : "none";
+  $("#sw-dash-panel").hidden = isRouter;
+  if (!isRouter) {
+    $("#pri-panel").hidden = true;
+    $("#recent-panel").hidden = true;
+    if (deviceRole() === "switch") loadSwitchDash().catch(() => {});
     return;
   }
-  $("#ext-grid-panel").style.display = "";
   if (extBusy) return;   // a slow poll is still running — don't stack
   extBusy = true;
   let d;
@@ -916,7 +948,10 @@ async function loadExtGrid() {
 }
 function extTick() {
   const dashActive = $("#tab-dashboard").classList.contains("active");
-  if (dashActive && !document.hidden && $("#ext-auto").checked && DEVICE)
+  // fast auto-refresh is for the router's live extension states; the switch
+  // overview is a heavier pull and refreshes on open / via its ⟳ button
+  if (dashActive && !document.hidden && $("#ext-auto").checked && DEVICE
+      && deviceRole() === "router")
     loadExtGrid().catch(() => {});
 }
 $("#ext-refresh").addEventListener("click", (e) => busy(e.target, loadExtGrid));
