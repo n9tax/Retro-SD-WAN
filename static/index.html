@@ -66,7 +66,14 @@
       <div id="sw-port-edit" class="alloc" hidden>
         <span class="tag mono" id="spe-name"></span>
         <label class="checkbox"><input id="spe-enabled" type="checkbox"> enabled</label>
-        <label>VLAN <input id="spe-vlan" style="width:5em"></label>
+        <label>Mode <select id="spe-mode">
+          <option value="">(keep)</option>
+          <option value="access">access</option>
+          <option value="trunk">trunk</option>
+        </select></label>
+        <label class="spe-access">VLAN <input id="spe-vlan" style="width:5em"></label>
+        <label class="spe-trunk">Native vlan <input id="spe-native" style="width:5em" placeholder="1"></label>
+        <label class="spe-trunk">Allowed <input id="spe-allowed" style="width:9em" placeholder="all or 1,10,2004"></label>
         <label>PoE <select id="spe-poe"><option value=""></option><option>auto</option><option>never</option><option>static</option></select></label>
         <label>Description <input id="spe-desc" style="width:12em"></label>
         <button id="spe-apply" class="accent small">Apply</button>

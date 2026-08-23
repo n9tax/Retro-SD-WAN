@@ -900,12 +900,24 @@ function renderSwPortGrid(ports) {
       $("#sw-port-edit").hidden = false;
       $("#spe-name").textContent = p.port;
       $("#spe-enabled").checked = p.status !== "disabled";
+      $("#spe-mode").value = "";
       $("#spe-vlan").value = /^\d+$/.test(p.vlan) ? p.vlan : "";
+      $("#spe-native").value = "";
+      $("#spe-allowed").value = "";
+      updateSpeModeVisibility(p.vlan === "trunk" ? "trunk" : "access");
       $("#spe-poe").value = p.poe_admin || "";
       $("#spe-desc").value = p.name || "";
       $("#sw-port-edit").scrollIntoView({ behavior: "smooth", block: "nearest" });
     }));
 }
+function updateSpeModeVisibility(effective) {
+  const m = $("#spe-mode").value || effective ||
+    ($("#spe-mode").dataset.effective || "access");
+  $("#spe-mode").dataset.effective = effective || $("#spe-mode").dataset.effective || "access";
+  $$(".spe-access").forEach((el) => (el.style.display = m === "trunk" ? "none" : ""));
+  $$(".spe-trunk").forEach((el) => (el.style.display = m === "trunk" ? "" : "none"));
+}
+$("#spe-mode").addEventListener("change", () => updateSpeModeVisibility());
 $("#spe-cancel").addEventListener("click", () => ($("#sw-port-edit").hidden = true));
 $("#spe-apply").addEventListener("click", (e) =>
   busy(e.target, async () => {
@@ -914,8 +926,22 @@ $("#spe-apply").addEventListener("click", (e) =>
     const set = {};
     const en = $("#spe-enabled").checked;
     if (en !== (p.status !== "disabled")) set.enabled = en;
-    const vlan = $("#spe-vlan").value.trim();
-    if (vlan && vlan !== String(p.vlan)) set.vlan = Number(vlan);
+    const mode = $("#spe-mode").value;
+    if (mode === "trunk") {
+      set.mode = "trunk";
+      if ($("#spe-native").value.trim()) set.native_vlan = Number($("#spe-native").value);
+      if ($("#spe-allowed").value.trim()) set.allowed_vlans = $("#spe-allowed").value.trim();
+      if (p.vlan !== "trunk" &&
+          !confirm(`Convert ${p.port} to a TRUNK? Whatever's plugged in must tag its traffic (or use the native vlan).`)) return;
+    } else if (mode === "access") {
+      set.mode = "access";
+      if ($("#spe-vlan").value.trim()) set.vlan = Number($("#spe-vlan").value);
+      if (p.vlan === "trunk" &&
+          !confirm(`Convert ${p.port} from TRUNK to access? If this is your uplink, everything behind it drops.`)) return;
+    } else {
+      const vlan = $("#spe-vlan").value.trim();
+      if (vlan && vlan !== String(p.vlan)) set.vlan = Number(vlan);
+    }
     if ($("#spe-poe").value && $("#spe-poe").value !== p.poe_admin) set.poe = $("#spe-poe").value;
     const desc = $("#spe-desc").value.trim();
     if (desc !== (p.name || "")) set.description = desc;

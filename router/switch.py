@@ -111,11 +111,16 @@ def merge_ports(status_map, poe_map):
 PORT_RE = re.compile(r"^[A-Za-z-]+\d+(/\d+)*(\.\d+)?$")
 
 
+VLAN_LIST_RE = re.compile(r"^(all|none|[\d,\-]+)$")
+
+
 def generate_port_commands(port, changes):
     """changes: any of
        enabled: bool          -> [no] shutdown
        poe: "auto"|"never"|"static"  -> power inline ...
-       vlan: int              -> switchport mode access + access vlan
+       mode: "access"|"trunk" -> switchport mode (trunk supports
+                                 native_vlan and allowed_vlans)
+       vlan: int              -> access vlan (implies access mode)
        description: str|""    -> description / no description
     """
     if not PORT_RE.match(port):
@@ -124,12 +129,28 @@ def generate_port_commands(port, changes):
     if "description" in changes:
         d = (changes["description"] or "").strip()
         cmds.append(f" description {d}" if d else " no description")
-    if changes.get("vlan") not in (None, "", "trunk", "routed"):
-        vlan = int(changes["vlan"])
-        if not 1 <= vlan <= 4094:
-            raise ValidationError("vlan must be 1-4094")
+    mode = changes.get("mode")
+    if mode == "trunk":
+        cmds.append(" switchport mode trunk")
+        nv = changes.get("native_vlan")
+        if nv not in (None, ""):
+            nv = int(nv)
+            if not 1 <= nv <= 4094:
+                raise ValidationError("native vlan must be 1-4094")
+            cmds.append(f" switchport trunk native vlan {nv}")
+        av = str(changes.get("allowed_vlans") or "").strip().lower()
+        if av:
+            if not VLAN_LIST_RE.match(av):
+                raise ValidationError(
+                    "allowed vlans must be like 1,10,2000-2010 or 'all'")
+            cmds.append(f" switchport trunk allowed vlan {av}")
+    elif mode == "access" or changes.get("vlan") not in (None, "", "trunk", "routed"):
         cmds.append(" switchport mode access")
-        cmds.append(f" switchport access vlan {vlan}")
+        if changes.get("vlan") not in (None, "", "trunk", "routed"):
+            vlan = int(changes["vlan"])
+            if not 1 <= vlan <= 4094:
+                raise ValidationError("vlan must be 1-4094")
+            cmds.append(f" switchport access vlan {vlan}")
     if changes.get("poe") in ("auto", "never", "static"):
         cmds.append(f" power inline {changes['poe']}")
     if "enabled" in changes:
