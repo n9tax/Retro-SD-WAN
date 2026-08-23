@@ -599,13 +599,26 @@
   </section>
 
   <section id="tab-config" class="tab">
+    <div class="panel" id="cfg-term-panel" hidden>
+      <h2>Terminal</h2>
+      <pre id="cfg-term" class="mono-block cfg-term"></pre>
+    </div>
     <div class="panel">
       <h2>Running configuration
         <span class="right">
+          <button id="cfg-edit" class="small">&#9998; Edit</button>
+          <button id="cfg-preview" class="small" hidden>Preview changes</button>
+          <button id="cfg-apply" class="accent small" hidden>Apply changes</button>
+          <button id="cfg-cancel" class="small" hidden>Discard</button>
           <a class="button small" href="/api/config/raw" download="running-config.txt">Download backup</a>
         </span>
       </h2>
+      <p class="hint" id="cfg-hint" hidden>Edit freely — on apply, only the LINES YOU
+        CHANGED are computed into commands (removals become "no ...", additions are
+        entered in their proper sub-mode) and pushed to the device. Banners and
+        certificates can't be edited here.</p>
       <pre id="raw-config" class="mono-block tall">&hellip;</pre>
+      <textarea id="raw-editor" class="mono cfg-editor" hidden></textarea>
     </div>
   </section>
 

@@ -1222,10 +1222,74 @@ async function sendConsole() {
 $("#console-send").addEventListener("click", sendConsole);
 $("#console-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendConsole(); });
 
-// ---------- raw config ----------
+// ---------- raw config (view + live edit) ----------
 async function loadRaw() {
   $("#raw-config").textContent = await api("/api/config/raw");
 }
+function cfgEditMode(on) {
+  $("#raw-config").hidden = on;
+  $("#raw-editor").hidden = !on;
+  $("#cfg-hint").hidden = !on;
+  $("#cfg-edit").hidden = on;
+  $("#cfg-preview").hidden = !on;
+  $("#cfg-apply").hidden = !on;
+  $("#cfg-cancel").hidden = !on;
+}
+$("#cfg-edit").addEventListener("click", () => {
+  $("#raw-editor").value = $("#raw-config").textContent;
+  cfgEditMode(true);
+});
+$("#cfg-cancel").addEventListener("click", () => cfgEditMode(false));
+
+function termLine(text, cls) {
+  const t = $("#cfg-term");
+  $("#cfg-term-panel").hidden = false;
+  const span = document.createElement("span");
+  if (cls) span.className = cls;
+  span.textContent = text + "\n";
+  t.appendChild(span);
+  t.scrollTop = t.scrollHeight;
+}
+async function playTerminal(results, hostname) {
+  for (const r of results) {
+    termLine((hostname || "router") + "(config)# " + r.command, "prm");
+    if (r.output && r.output.trim())
+      termLine(r.output.trim(),
+               r.output.trim().startsWith("%") ? "err" : "");
+    await new Promise((res) => setTimeout(res, 90));
+  }
+}
+
+$("#cfg-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/config/edit", { body: {
+      config: $("#raw-editor").value, preview: true } });
+    $("#cfg-term").textContent = "";
+    if (!r.commands.length) { termLine("(no changes detected)"); return; }
+    r.warnings.forEach((w) => termLine("! " + w, "err"));
+    termLine("--- would apply " + r.commands.length + " command(s): ---");
+    r.commands.forEach((c) => termLine(c, "prm"));
+  })
+);
+$("#cfg-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if (!confirm("Apply your edits to the running config now?")) return;
+    const r = await api("/api/config/edit", { body: {
+      config: $("#raw-editor").value } });
+    $("#cfg-term").textContent = "";
+    r.warnings.forEach((w) => termLine("! " + w, "err"));
+    if (!r.commands.length) { termLine("(no changes detected)"); return; }
+    await playTerminal(r.results, ($("#console-prompt").textContent || "").replace("#", ""));
+    termLine(r.errors.length
+      ? "--- finished with " + r.errors.length + " error(s) — review above ---"
+      : "--- all " + r.commands.length + " command(s) accepted ---",
+      r.errors.length ? "err" : "");
+    toast(r.errors.length ? "applied with errors — see terminal" : "config edits applied",
+          !!r.errors.length);
+    cfgEditMode(false);
+    await loadRaw();
+  })
+);
 
 // ---------- ethernet (router) ----------
 async function loadEthernet() {

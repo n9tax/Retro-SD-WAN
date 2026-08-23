@@ -30,6 +30,7 @@ from router import security as secmod
 from router import dialplan as dialplanmod
 from router import ivr as ivrmod
 from router import pathtrace as pathmod
+from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE, "config.json")
@@ -295,6 +296,28 @@ def api_raw_config():
     dev = req_device()
     parsed_or_refresh(dev)
     return Response(hub.dev_state(dev)["raw_config"], mimetype="text/plain")
+
+
+@app.route("/api/config/edit", methods=["POST"])
+def api_config_edit():
+    """Diff an edited running-config against the live one; preview or apply."""
+    dev = req_device()
+    body = request.json or {}
+    new_text = body.get("config", "")
+    if not new_text.strip():
+        return api_error("empty config", 400)
+    refresh_state(dev)   # diff against what's on the box RIGHT NOW
+    old_text = hub.dev_state(dev)["raw_config"]
+    cmds, warnings = confdiffmod.diff_configs(old_text, new_text)
+    if not cmds:
+        return jsonify({"commands": [], "warnings": warnings,
+                        "results": [], "errors": [], "ok": True})
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings})
+    results, errors = hub.session(dev).apply_config(cmds, timeout=60)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
 
 
 @app.route("/api/save", methods=["POST"])
