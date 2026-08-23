@@ -594,9 +594,45 @@ function openPeerEditor(p, asCopy) {
   $("#pe-huntstop").checked = !!p?.huntstop;
   updatePeerKindVisibility();
   updatePeerPortBox();
+  // outside-ring checkbox: only for extension-like peers (numeric pattern)
+  const rnum = (p?.destination_pattern || "").trim();
+  const ringRow = $("#pe-ring-row");
+  ringRow.hidden = !/^\d{2,6}$/.test(rnum);
+  if (!ringRow.hidden) {
+    $("#pe-ring").dataset.num = rnum;
+    $("#pe-ring").checked = false;
+    ringMembers().then((m) => { $("#pe-ring").checked = m.includes(rnum); });
+  }
   $("#pe-preview-out").hidden = true;
   $("#peer-editor").scrollIntoView({ behavior: "smooth" });
 }
+
+// ---- inbound outside-call ring group (SIP trunk -> extensions) ----
+let RING = null;
+async function ringMembers(force) {
+  if (RING === null || force) {
+    try { RING = (await api("/api/ringgroup")).members; }
+    catch { RING = []; }
+  }
+  return RING;
+}
+async function toggleRing(box, number) {
+  const num = (number || "").replace(/\D/g, "");
+  if (!num) { box.checked = false; return toast("save the number first", true); }
+  try {
+    const r = await api("/api/ringgroup", { body: { number: num, member: box.checked } });
+    RING = r.members;
+    if (r.errors?.length) return toast("ring group update had errors", true);
+    toast(box.checked
+      ? `${num} rings on outside calls (${r.members.length} in group)`
+      : `${num} removed (${r.members.length} in group)`);
+    if (r.warnings?.length) toast(r.warnings[0], true);
+  } catch (e) { box.checked = !box.checked; toast(e.message, true); }
+}
+$("#pe-ring").addEventListener("change", () =>
+  toggleRing($("#pe-ring"), $("#pe-ring").dataset.num));
+$("#ph-ring").addEventListener("change", () =>
+  toggleRing($("#ph-ring"), $("#ph-num").value));
 
 // ---- voice-port settings inline in the peer editor (one-stop shop) ----
 let VP_INFO = null;
@@ -861,6 +897,8 @@ function openPhoneEditor(mac, num, label, proto) {
   $("#ph-mac").value = mac || "";
   $("#ph-num").value = num || "";
   $("#ph-label").value = label || "";
+  $("#ph-ring").checked = false;
+  if (num) ringMembers().then((m) => { $("#ph-ring").checked = m.includes(String(num)); });
   $("#ph-proto").value = proto ||
     (mac && mac.replace(/[^0-9a-fA-F]/g, "").toLowerCase().startsWith("0004f2")
       ? "sip" : "sccp");

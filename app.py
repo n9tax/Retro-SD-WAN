@@ -734,6 +734,37 @@ def api_siptrunk():
                     "results": results, "errors": errors})
 
 
+@app.route("/api/ringgroup", methods=["GET", "POST"])
+def api_ringgroup():
+    """Inbound-outside-call ring group: which extensions blast-ring when
+    a call arrives on the SIP trunk's number."""
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    members = dialplanmod.parse_ring_group(parsed.get("raw", ""))
+    if request.method == "GET":
+        return jsonify({"members": members})
+    body = request.json or {}
+    if "members" in body:
+        members = [str(x) for x in body["members"]]
+    else:
+        num = re.sub(r"\D", "", str(body.get("number", "")))
+        if not num:
+            return jsonify({"error": "no number given"}), 400
+        members = [m for m in members if m != num]
+        if body.get("member"):
+            members.append(num)
+    did = load_settings().get("sip_trunk", {}).get("caller_id", "")
+    cmds, warnings = dialplanmod.generate_ring_group(parsed, members, did)
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings,
+                        "members": members})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "members": members,
+                    "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
 # ---------------- voice ports (router) ----------------
 
 @app.route("/api/voiceports")

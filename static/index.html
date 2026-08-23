@@ -374,6 +374,8 @@
         <label class="pots-only">Forward digits <input id="pe-fwd" placeholder="all / 4 / extra"></label>
         <label class="pots-only">Prefix <input id="pe-prefix"></label>
         <label class="pots-only checkbox"><input id="pe-did" type="checkbox"> direct-inward-dial</label>
+        <label class="checkbox" id="pe-ring-row" hidden><input id="pe-ring" type="checkbox">
+          ring on incoming outside calls (SIP trunk)</label>
         <label class="pots-only checkbox"><input id="pe-sipreg" type="checkbox">
           SIP registration (register this number to the registrar)</label>
         <label class="pots-only sipreg-only">Username <input id="pe-authuser" placeholder="defaults to the number"></label>
@@ -452,6 +454,8 @@
         <label>MAC <input id="ph-mac" placeholder="e8b7.4815.9967" style="width:11em"></label>
         <label>Extension <input id="ph-num" style="width:6em"></label>
         <label>Label <input id="ph-label" placeholder="front desk"></label>
+        <label class="checkbox"><input id="ph-ring" type="checkbox"
+          title="blast-ring this phone when an outside call arrives on the SIP trunk"> outside ring</label>
         <button id="ph-apply" class="accent small">Save phone</button>
         <button id="ph-cancel" class="small">Cancel</button>
       </div>

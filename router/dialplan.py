@@ -232,6 +232,97 @@ def generate_sip_trunk_support(parsed, cfg):
     return cmds, warnings
 
 
+RING_GROUP_ID = 20          # voice hunt-group for inbound outside calls
+RING_PILOT = "5999"         # internal pilot the DID translates to
+RING_TAGS = (920, 921, 922)  # inbound voip peers: +1DID / 1DID / DID
+
+
+def parse_ring_group(raw):
+    """Current inbound-ring membership, read straight from the router.
+    Multi-member: the hunt-group list. Single: rule 991's direct target."""
+    raw = (raw or "").replace("\r", "")
+    m = re.search(rf"^voice hunt-group {RING_GROUP_ID} parallel\n"
+                  r"((?: .*\n)*)", raw, re.M)
+    if m:
+        lm = re.search(r"^ list ([\d, ]+)$", m.group(1), re.M)
+        if lm:
+            return [x.strip() for x in lm.group(1).split(",") if x.strip()]
+    tm = re.search(r"^voice translation-rule 991\n"
+                   r" rule 1 /\S+/ /(\d+)/", raw, re.M)
+    if tm and tm.group(1) != RING_PILOT:
+        return [tm.group(1)]
+    return []
+
+
+def generate_ring_group(parsed, members, did):
+    """Ring the listed extensions (in parallel) when an outside call
+    arrives on the SIP trunk for `did`. Empty members = tear it down."""
+    cmds, warnings = [], []
+    raw = parsed.get("raw", "").replace("\r", "")
+    members = list(dict.fromkeys(
+        re.sub(r"\D", "", str(x)) for x in members))
+    members = [x for x in members if x]
+
+    # tear down previous artifacts; rebuild below if still wanted
+    if re.search(rf"^voice hunt-group {RING_GROUP_ID} ", raw, re.M):
+        cmds.append(f"no voice hunt-group {RING_GROUP_ID}")
+    existing = {p["tag"] for p in parsed.get("dial_peers", [])}
+    for tag in RING_TAGS:
+        if tag in existing:
+            cmds.append(f"no dial-peer voice {tag}")
+    if re.search(r"^voice translation-profile DP-INBOUND-DID", raw, re.M):
+        cmds.append("no voice translation-profile DP-INBOUND-DID")
+    if re.search(r"^voice translation-rule 991\b", raw, re.M):
+        cmds.append("no voice translation-rule 991")
+
+    if not members:
+        if cmds:
+            warnings.append("inbound ring group removed — outside calls "
+                            "to the DID will no longer ring inside")
+        return cmds, warnings
+
+    did = re.sub(r"\D", "", did or "")
+    if len(did) < 10:
+        raise ValidationError(
+            "set the outbound caller ID (your provider phone number) in "
+            "the SIP Trunk panel first — it's also the inbound number "
+            "these calls arrive on")
+    tail = did[-10:]
+
+    if len(members) == 1:
+        target = members[0]     # IOS drops single-entry hunt lists
+    else:
+        target = RING_PILOT
+        if len(members) > 10:
+            warnings.append(
+                f"{len(members)} members — parallel ring groups blast at "
+                "most 10 reliably; consider trimming the list")
+        cmds += [f"voice hunt-group {RING_GROUP_ID} parallel",
+                 f" pilot {RING_PILOT}",
+                 f" list {','.join(members)}",
+                 " timeout 40",
+                 "exit"]
+    cmds += ["voice translation-rule 991",
+             rf" rule 1 /^\+1{tail}$/ /{target}/",
+             f" rule 2 /^1{tail}$/ /{target}/",
+             f" rule 3 /^{tail}$/ /{target}/",
+             "exit",
+             "voice translation-profile DP-INBOUND-DID",
+             " translate called 991",
+             "exit"]
+    for tag, pat in zip(RING_TAGS, (f"+1{tail}", f"1{tail}", tail)):
+        cmds += [f"dial-peer voice {tag} voip",
+                 " description SIP trunk inbound ring group (dial plan)",
+                 f" incoming called-number {pat}",
+                 " translation-profile incoming DP-INBOUND-DID",
+                 " session protocol sipv2",
+                 " dtmf-relay rtp-nte",
+                 " codec g711ulaw",
+                 " no vad",
+                 "exit"]
+    return cmds, warnings
+
+
 def generate_dial_plan(parsed, plan):
     """plan: {trunk_port, access_digit?, unknown_to_trunk?, exclusions?: []}
     Returns (commands, warnings)."""
@@ -246,10 +337,11 @@ def generate_dial_plan(parsed, plan):
 
     cmds = []
 
-    # 1) wipe the app-owned tag range, then rebuild
+    # 1) wipe the app-owned tag range, then rebuild (the inbound ring
+    #    group's peers are managed separately — leave them standing)
     existing = {p["tag"] for p in parsed.get("dial_peers", [])}
     for tag in sorted(existing):
-        if TAG_OUTSIDE <= tag <= TAG_BLOCK_MAX:
+        if TAG_OUTSIDE <= tag <= TAG_BLOCK_MAX and tag not in RING_TAGS:
             cmds.append(f"no dial-peer voice {tag}")
 
     # 2) inbound trunk peer: find peers bound to the trunk port that carry a
