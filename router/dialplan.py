@@ -196,17 +196,22 @@ def generate_sip_trunk_support(parsed, cfg):
                     f"password {cfg['password']} realm {realm}")
         if cfg.get("register", True):
             # credentials = what the gateway REGISTERs as; registrar = where.
-            # IOS keeps ONE plain registrar, so ours replaces any existing
-            # one — and IOS will also try to register every port-bound dial
-            # peer's number there (harmless rejects, but noisy).
-            cmds.append(f" credentials username {user} "
-                        f"password {cfg['password']} realm {realm}")
-            cmds.append(f" registrar {target} expires 3600")
+            # IOS keeps ONE plain registrar and silently IGNORES a second
+            # one, so any existing registrar must be removed first. IOS
+            # will also try to register every port-bound dial peer's number
+            # there (harmless rejects, but noisy).
             foreign_reg = [s for s in sipua if s.startswith("registrar ")
                            and target not in s]
             for s in foreign_reg:
+                # 'no registrar' takes no target args (just the index, if any)
+                tok = s.split()
+                idx = tok[1] if len(tok) > 1 and tok[1].isdigit() else ""
+                cmds.append((" no registrar " + idx).rstrip())
                 warnings.append(
-                    f"replaced existing '{s}' — IOS allows one registrar")
+                    f"removed existing '{s}' — IOS allows one registrar")
+            cmds.append(f" credentials username {user} "
+                        f"password {cfg['password']} realm {realm}")
+            cmds.append(f" registrar {target} expires 3600")
         else:
             undo = our_creds + our_reg
             cmds += [" no " + s for s in undo]
