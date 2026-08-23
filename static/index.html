@@ -505,6 +505,14 @@
       <p class="hint">Key generation takes ~30&nbsp;s on a 2851. "ssh only" locks telnet out —
         switch the device's transport to ssh on the Devices tab first, or you'll saw off the branch
         the app is sitting on.</p>
+      <div class="form-row">
+        <span class="hint" style="margin:0">Old IOS only offers legacy SSH crypto that modern
+          clients refuse by default, and IOS SSH logins want a <b>local user</b>
+          ("vty uses local users" above). Add this to <span class="mono">~/.ssh/config</span>
+          on any machine that will ssh in:</span>
+        <button id="sec-ssh-copy" class="small">Copy</button>
+      </div>
+      <pre id="sec-ssh-snippet" class="mono-block" style="max-height:none"></pre>
     </div>
     <div class="panel">
       <h2>Management ACL (vty access-class)</h2>

@@ -828,6 +828,9 @@ def api_phones_reboot():
         _, errors = sess.apply_config(cmds)
         if errors:
             return jsonify({"ok": False, "port": short, "errors": errors})
+        if state == "never":
+            # dwell with power off — phones ride through a sub-second blip
+            time.sleep(4)
     return jsonify({"ok": True, "port": short})
 
 
@@ -1109,7 +1112,10 @@ def api_security():
     dev = req_device()
     parsed = parsed_or_refresh(dev)
     s = load_settings()
+    conf = hub.device_conf(dev)
     return jsonify({"device": dev, "audit": secmod.audit(parsed),
+                    "host": (conf.get("ssh") or {}).get("host")
+                            or conf.get("telnet", {}).get("host", ""),
                     "webapp": {"https": s.get("https", {}).get("enabled", False),
                                "ui_password_set": bool(s.get("ui_password"))}})
 

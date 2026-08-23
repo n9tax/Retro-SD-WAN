@@ -1049,6 +1049,12 @@ async function loadSecurity() {
     card("VTY ACL", a.vty_has_access_class, "applied", "none") +
     card("MOTD banner", a.banner, "set", "none");
   $("#sec-domain").value = a.domain_name || "";
+  const host = d.host || "";
+  $("#sec-ssh-snippet").textContent =
+`Host ${host || "<device-ip>"}
+  KexAlgorithms +diffie-hellman-group1-sha1,diffie-hellman-group14-sha1
+  HostKeyAlgorithms +ssh-rsa
+  PubkeyAcceptedAlgorithms +ssh-rsa`;
   $("#sec-encrypt").checked = a.password_encryption;
   $("#sec-nohttp").checked = !a.http_server;
   $("#sec-https").checked = d.webapp.https;
@@ -1062,6 +1068,14 @@ function secOut(r) {
   toast(r.errors?.length ? "applied with errors" : "security change applied",
         !!r.errors?.length);
 }
+$("#sec-ssh-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("#sec-ssh-snippet").textContent);
+    toast("copied — paste into ~/.ssh/config");
+  } catch (e) {
+    toast("couldn't access clipboard — select & copy manually", true);
+  }
+});
 $("#sec-pw-apply").addEventListener("click", (e) =>
   busy(e.target, async () => {
     const what = {
