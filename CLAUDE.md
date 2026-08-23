@@ -21,7 +21,11 @@ no build step, Python venv in `.venv/`.
 - "n9taxbell" 2851, IOS 15.0(1)M, CME 7.1 — show router. LAN Gig0/1
   172.24.9.1/24. T1 0/3/0: ts1-17 PPP data (Serial0/3/0:1, unnumbered) +
   pri-group 18-24 user side. Subif Gig0/1.666 `ip address dhcp` = internet
-  via PoE hotspot on switch VLAN 666. Analog EVM = extensions 3200-3221.
+  via PoE hotspot on switch VLAN 666. Analog: 30 voice ports = EVM-HD slot 2
+  (8 FXS/DID + EM-HDA-8FXS at 2/0/0-15, EM-HDA-6FXO at 2/0/16-21, unused)
+  + 2x VIC3-4FXS in slot 0; extensions 3200-3221. The FXO card's last two
+  jack positions are the power-failover relay (2/0/23 PSTN / 2/0/25 phone),
+  not real ports. DSPs: PVDM2-64 + 2x PVDM2-16 = 6 DSPs / 96 channels.
 - "ISP-SW-01" 3850 switch 172.24.9.2 (ssh admin).
 - "2911.in-tel.net" — provider simulator: network-side PRI, DNS at
   172.24.255.4, NAT; at the real show the telco provides this end.
