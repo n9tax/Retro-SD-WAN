@@ -189,6 +189,11 @@ def generate_sip_trunk_support(parsed, cfg):
             "route (the T1 at the show). Paste the provider's IP ranges to "
             "steer it out the internet interface.")
 
+    # two-way RTP cut-through — proven necessary for audio through the
+    # hotspot NAT (from the working UC520 config); idempotent, so always
+    # emitted while the trunk is on
+    cmds.append("voice rtp send-recv")
+
     if user and cfg.get("password"):
         realm = cfg.get("realm") or (target.split(":", 1)[1] if ":" in target
                                      else target)
