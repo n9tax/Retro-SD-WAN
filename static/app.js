@@ -494,6 +494,7 @@ async function loadSipTrunk() {
   $("#st-pass").placeholder = t.password_set ? "(kept if blank)" : "";
   $("#st-realm").value = t.realm || "";
   $("#st-reg").checked = t.register !== false;
+  $("#st-cid").value = t.caller_id || "";
   $("#st-subnets").value = (t.subnets || []).join(", ");
   $("#st-egress").innerHTML = `<option value="">default routing</option>` +
     d.interfaces.map((i) =>
@@ -507,6 +508,7 @@ function sipTrunkFromForm() {
     password: $("#st-pass").value,
     realm: $("#st-realm").value.trim(),
     register: $("#st-reg").checked,
+    caller_id: $("#st-cid").value.trim(),
     egress: $("#st-egress").value,
     subnets: $("#st-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
   }};

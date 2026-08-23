@@ -309,6 +309,19 @@ def generate_dial_plan(parsed, plan):
                  "voice translation-profile DP-STRIP-ACCESS",
                  " translate called 990",
                  "exit"]
+        # providers only originate calls whose caller ID is a number the
+        # account owns — stamp it on every outbound trunk call
+        cid = re.sub(r"\D", "", sip.get("caller_id") or "")
+        if (sip.get("caller_id") or "").strip() and not (
+                10 <= len(cid) <= 15):
+            raise ValidationError(
+                "outbound caller ID must be 10-15 digits (your provider "
+                "phone number, e.g. 12197461977)")
+        if not cid:
+            warnings.append(
+                "no outbound caller ID set — calls go out with the "
+                "extension as caller number, which most providers reject "
+                "('caller origination number is invalid')")
         for tag, pat, note in (
                 (TAG_OUTSIDE + 10, f"{access}..........", "10 digits"),
                 (TAG_OUTSIDE + 11, f"{access}1..........", "1+10 digits")):
@@ -317,8 +330,10 @@ def generate_dial_plan(parsed, plan):
                      f" destination-pattern {pat}",
                      " translation-profile outgoing DP-STRIP-ACCESS",
                      " session protocol sipv2",
-                     f" session target {target}",
-                     " dtmf-relay rtp-nte",
+                     f" session target {target}"]
+            if cid:
+                cmds.append(f" clid network-number {cid}")
+            cmds += [" dtmf-relay rtp-nte",
                      " codec g711ulaw",
                      " no vad",
                      "exit"]
