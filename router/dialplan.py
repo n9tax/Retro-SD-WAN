@@ -293,6 +293,7 @@ def generate_dial_plan(parsed, plan):
                      f" description BLOCKED range (dial plan)",
                      f" destination-pattern {full}",
                      " huntstop",
+                     " no sip-register",
                      "exit"]
             tag += 1
 
@@ -359,7 +360,7 @@ def generate_dial_plan(parsed, plan):
                      f" destination-pattern {pat}"]
             if t1_pref:
                 cmds.append(t1_pref)
-            cmds += [f" port {trunk}", "exit"]
+            cmds += [f" port {trunk}", " no sip-register", "exit"]
         # the explicit access digit is stripped automatically by IOS on the
         # POTS peers, so the T1 sees just the dialed number
 
@@ -391,6 +392,7 @@ def generate_dial_plan(parsed, plan):
                  " preference 5",
                  f" port {trunk}",
                  " forward-digits all",
+                 " no sip-register",
                  "exit"]
 
     return cmds, warnings

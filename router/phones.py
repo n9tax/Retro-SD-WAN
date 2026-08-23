@@ -106,6 +106,7 @@ def generate_sip_phone(parsed, phone, delete=False):
     cmds = [
         f"voice register dn {dn_id}",
         f" number {number}",
+        " no-reg",   # never announce local extensions to an ITSP registrar
     ]
     if label:
         cmds.append(f" name {label}")
@@ -711,7 +712,8 @@ def generate_bulk_numbers(parsed, ports, start_number, label_prefix=""):
         if existing:
             peer = existing[0]
             cmds += [f"dial-peer voice {peer['tag']} pots",
-                     f" destination-pattern {num}", "exit"]
+                     f" destination-pattern {num}",
+                     " no sip-register", "exit"]
             if len(existing) > 1:
                 notes.append(f"{port}: has {len(existing)} dial peers; "
                              f"updated tag {peer['tag']}, left "
@@ -724,7 +726,8 @@ def generate_bulk_numbers(parsed, ports, start_number, label_prefix=""):
             used_tags.add(tag)
             cmds += [f"dial-peer voice {tag} pots",
                      f" destination-pattern {num}",
-                     f" port {port}"]
+                     f" port {port}",
+                     " no sip-register"]
             if label_prefix:
                 cmds.append(f" description {label_prefix} {num}")
             cmds.append("exit")
