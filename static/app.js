@@ -593,9 +593,46 @@ function openPeerEditor(p, asCopy) {
   $("#pe-xout").value = p?.translation_profile_out || "";
   $("#pe-huntstop").checked = !!p?.huntstop;
   updatePeerKindVisibility();
+  updatePeerPortBox();
   $("#pe-preview-out").hidden = true;
   $("#peer-editor").scrollIntoView({ behavior: "smooth" });
 }
+
+// ---- voice-port settings inline in the peer editor (one-stop shop) ----
+let VP_INFO = null;
+async function updatePeerPortBox() {
+  const port = $("#pe-port").value;
+  const box = $("#pe-portbox");
+  const analog = port && $("#pe-kind").value === "pots" && !port.includes(":");
+  box.hidden = !analog;          // T1 trunk ports have no per-line settings
+  if (!analog) return;
+  if (!VP_INFO) {
+    try { VP_INFO = (await api("/api/voiceports")).voice_ports; }
+    catch { return; }
+  }
+  const v = VP_INFO.find((x) => x.name === port);
+  if (!v) { box.hidden = true; return; }
+  $("#pe-portname").textContent = v.name;
+  $("#pe-vpsig").textContent = v.signal ? ` — signaling: ${v.signal}` : "";
+  $("#pe-vpdesc").value = v.description || "";
+  $("#pe-vpplar").value = v.plar || "";
+  $("#pe-vpopx").checked = !!v.plar_opx;
+}
+$("#pe-port").addEventListener("change", updatePeerPortBox);
+$("#pe-vpapply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const port = $("#pe-port").value;
+    const plar = $("#pe-vpplar").value.trim();
+    const body = { port, description: $("#pe-vpdesc").value.trim() };
+    if (plar) { body.number = plar; body.opx = $("#pe-vpopx").checked; }
+    else body.clear = true;
+    const r = await api("/api/voiceports/plar", { body });
+    toast(r.errors?.length ? "port update had errors" : `voice port ${port} updated`,
+          !!r.errors?.length);
+    VP_INFO = null;              // refetch next time
+    await updatePeerPortBox();
+  })
+);
 function nextPeerTag() {
   const used = new Set(PEERS.map((p) => p.tag));
   let t = 2000;
@@ -1068,13 +1105,26 @@ $("#rie-apply").addEventListener("click", (e) =>
   })
 );
 
-// extension tile click -> the row that configures it (analog: Voice Ports,
-// SIP/SCCP phones: Phones tab), with a highlight flash on arrival
+// extension tile click -> where it's actually configured. Analog lines
+// open their dial peer in the editor on Call Routing (which also carries
+// the voice-port settings inline); phones jump to their row on the
+// Phones tab, with a highlight flash on arrival.
 function gotoExtension(d) {
-  const analog = d.kind === "analog";
-  $$("#tabs button").find((b) => b.dataset.tab === (analog ? "ports" : "phones"))?.click();
-  const sel = analog ? `#vp-table tr[data-vport="${d.where}"]`
-                     : `#phone-table tr[data-phnum="${d.num}"]`;
+  if (d.kind === "analog") {
+    $$("#tabs button").find((b) => b.dataset.tab === "routing")?.click();
+    let tries = 0;
+    const t = setInterval(() => {        // wait for the peer list to load
+      const peer =
+        PEERS.find((p) => p.port === d.where &&
+                          p.destination_pattern === d.num) ||
+        PEERS.find((p) => p.port === d.where);
+      if (peer) { clearInterval(t); openPeerEditor(peer); }
+      else if (++tries > 25) clearInterval(t);
+    }, 150);
+    return;
+  }
+  $$("#tabs button").find((b) => b.dataset.tab === "phones")?.click();
+  const sel = `#phone-table tr[data-phnum="${d.num}"]`;
   let tries = 0;
   const t = setInterval(() => {          // wait for the tab's table to load
     const row = $(sel);

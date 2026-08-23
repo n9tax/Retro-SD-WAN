@@ -1388,7 +1388,10 @@ def api_voiceports_plar():
     cmds = generate_plar_commands(body.get("port", ""),
                                   number=body.get("number"),
                                   opx=bool(body.get("opx")),
-                                  clear=bool(body.get("clear")))
+                                  clear=bool(body.get("clear")),
+                                  description=(body["description"]
+                                               if "description" in body
+                                               else None))
     results, errors = hub.session(dev).apply_config(cmds)
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds,

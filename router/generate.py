@@ -446,20 +446,27 @@ def generate_ospf_commands(current, desired):
 
 # ---------------- voice-port PLAR ----------------
 
-def generate_plar_commands(port, number=None, opx=False, clear=False):
-    """Set or clear `connection plar` on a voice port (auto-ringdown:
-    lifting the handset immediately dials `number`)."""
+def generate_plar_commands(port, number=None, opx=False, clear=False,
+                           description=None):
+    """Voice-port settings: `connection plar` (auto-ringdown: lifting the
+    handset immediately dials `number`) and/or the port description.
+    description=None leaves it alone; "" removes it."""
     import re as _re
     if not _re.match(r"^[\d/:.]+$", port or ""):
         raise ValidationError(f"bad voice port {port!r}")
     cmds = [f"voice-port {port}"]
+    if description is not None:
+        d = _re.sub(r"[\r\n?]", " ", str(description)).strip()
+        cmds.append(f" description {d}" if d else " no description")
     if clear:
         cmds.append(" no connection plar")
-    else:
-        number = str(number or "").strip()
+    elif number is not None and str(number).strip():
+        number = str(number).strip()
         if not _re.match(r"^[\d*#]{1,16}$", number):
             raise ValidationError(f"bad PLAR number {number!r}")
         cmds.append(f" connection plar{' opx' if opx else ''} {number}")
+    if len(cmds) == 1:
+        raise ValidationError("nothing to change on the voice port")
     # bounce the port so the change takes effect on the next off-hook
     cmds += [" shutdown", " no shutdown", "exit"]
     return cmds

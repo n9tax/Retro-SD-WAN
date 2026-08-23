@@ -383,6 +383,18 @@
         destination-pattern with its sip-ua registrar (how the 1000 lines appear on the UDM) —
         just fill in the account credentials. The Port is where delivered calls go: an FXS
         jack, or the T1 trunk port to forward them onward.</p>
+      <div id="pe-portbox" hidden style="border:1px solid var(--line);border-radius:6px;padding:8px 12px;margin:6px 0">
+        <b>Voice port <span id="pe-portname"></span></b>
+        <span class="hint" id="pe-vpsig"></span>
+        <div class="form-row" style="margin-top:6px">
+          <label>Port description <input id="pe-vpdesc" style="width:14em"></label>
+          <label>Hotline (PLAR) <input id="pe-vpplar" placeholder="none" style="width:6em"
+            title="number auto-dialed the moment the handset lifts; empty = no hotline"></label>
+          <label class="checkbox"><input id="pe-vpopx" type="checkbox"
+            title="opx: delay ringdown until the far end answers"> opx</label>
+          <button id="pe-vpapply" class="small accent">Apply port settings</button>
+        </div>
+      </div>
       <div class="form-grid">
         <label style="grid-column: 1 / -1">Additional commands (any dial-peer subcommands, one per line)
           <textarea id="pe-extra" rows="3" class="mono" style="width:100%;background:#10141a;color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 9px" placeholder="e.g.&#10;session transport udp&#10;voice-class codec 1"></textarea></label>
