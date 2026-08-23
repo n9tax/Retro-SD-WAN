@@ -170,7 +170,11 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ext .st { font-size: 11px; margin-top: 3px; font-family: var(--mono); }
 .ext.idle       { }
+.ext            { cursor: pointer; }
 .port.siptrunk  { border-style: dashed; cursor: pointer; }
+tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
+@keyframes rowflash { 0% { background: rgba(25, 224, 94, .35); }
+                      100% { background: transparent; } }
 .ext.registered { border-color: var(--green); }
 .ext.offhook    { border-color: #ffd400; background: #ffd400; color: #1a1500; }
 .ext.offhook .lab, .ext.offhook .st { color: #4a3d00; }

@@ -788,7 +788,7 @@ async function loadPhones() {
        Provisioning files served from flash: ${d.tftp_files.length} file(s).`
     : `Registrar <b>not enabled</b> (mode: ${g ? g.mode || "unset" : "none"}) —
        hit "Enable / update registrar" once. Server IP will be ${d.server_ip}.`;
-  $("#phone-table tbody").innerHTML = d.phones.map((p) => `<tr>
+  $("#phone-table tbody").innerHTML = d.phones.map((p) => `<tr data-phnum="${p.number || ""}">
     <td>${p.protocol} ${p.pool_id}</td><td>${p.vendor}</td><td>${p.mac || ""}</td>
     <td>${p.number || "?"}</td><td>${p.label || ""}</td>
     <td><button class="small" data-phedit='${JSON.stringify(p).replace(/'/g, "&#39;")}'>edit</button>
@@ -1068,6 +1068,25 @@ $("#rie-apply").addEventListener("click", (e) =>
   })
 );
 
+// extension tile click -> the row that configures it (analog: Voice Ports,
+// SIP/SCCP phones: Phones tab), with a highlight flash on arrival
+function gotoExtension(d) {
+  const analog = d.kind === "analog";
+  $$("#tabs button").find((b) => b.dataset.tab === (analog ? "ports" : "phones"))?.click();
+  const sel = analog ? `#vp-table tr[data-vport="${d.where}"]`
+                     : `#phone-table tr[data-phnum="${d.num}"]`;
+  let tries = 0;
+  const t = setInterval(() => {          // wait for the tab's table to load
+    const row = $(sel);
+    if (row) {
+      clearInterval(t);
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      row.classList.add("row-flash");
+      setTimeout(() => row.classList.remove("row-flash"), 2600);
+    } else if (++tries > 25) clearInterval(t);
+  }, 150);
+}
+
 // SIP trunk tile lives in the Interfaces & trunks grid; refreshed by the
 // same fast poll as the extension grid (loadRouterIfs wipes it on re-render,
 // the next poll puts it back)
@@ -1130,12 +1149,15 @@ async function loadExtGrid() {
     if (x.state === "connected")
       st = (x.direction || "connected") + " " + (x.peer || "");
     return `
-    <div class="ext ${x.state}" title="${x.kind} @ ${x.where} — ${x.oper}">
+    <div class="ext ${x.state}" data-kind="${x.kind}" data-where="${x.where || ""}"
+      data-num="${x.number}" title="${x.kind} @ ${x.where} — ${x.oper} — click to configure">
       <div class="num">${x.number}</div>
       <div class="lab">${x.label || x.where}</div>
       <div class="st">${st}</div>
     </div>`;
   }).join("") || `<p class="hint">no extensions configured yet</p>`;
+  $$("#ext-grid .ext").forEach((el) =>
+    el.addEventListener("click", () => gotoExtension(el.dataset)));
   renderSipTrunkTile(d.sip_trunk);
 
   // trunk timeslot strip
