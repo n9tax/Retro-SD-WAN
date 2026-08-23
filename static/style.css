@@ -190,6 +190,23 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .recent-row .ok { color: var(--green); }
 .recent-row .bad { color: var(--red); }
 
+.port-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px; margin: 10px 0; }
+.port {
+  border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px;
+  background: var(--panel2); cursor: pointer; min-height: 52px;
+}
+.port:hover { border-color: var(--accent); }
+.port .pn { font-family: var(--mono); font-weight: 700; font-size: 12px; }
+.port .pv { font-size: 10px; color: var(--dim); font-family: var(--mono); }
+.port .pd { font-size: 10px; color: var(--dim); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.port.up   { background: #123420; border-color: #19e05e; }
+.port.up .pv, .port.up .pd { color: #9adfae; }
+.port.down { opacity: .55; }
+.port.shut { background: #3a1414; border-color: #ff3b30; opacity: 1; }
+.port.errd { background: #ff3b30; color: #2b0300; }
+
 .cfg-editor { width: 100%; height: 640px; background: #10141a; color: var(--text);
   border: 1px solid var(--accent); border-radius: 6px; padding: 12px;
   font-family: var(--mono); font-size: 12.5px; white-space: pre; overflow: auto; }

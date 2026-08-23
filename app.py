@@ -487,8 +487,49 @@ def api_switch_overview():
         sess.run("show power inline", timeout=60))
     vlans = switchmod.parse_vlan_brief(
         sess.run("show vlan brief", timeout=60))
-    return jsonify({"ports": switchmod.merge_ports(status, poe),
-                    "vlans": vlans})
+    cdp = switchmod.parse_cdp_all(
+        sess.run("show cdp neighbors detail", timeout=60))
+    ports = switchmod.merge_ports(status, poe)
+    for p in ports:
+        p["neighbor"] = cdp.get(p["port"])
+    return jsonify({"ports": ports, "vlans": vlans})
+
+
+@app.route("/api/interfaces")
+def api_interfaces():
+    """Router hardware view: physical/logical interfaces + T1 controllers
+    with live oper state, for the dashboard tiles."""
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    sess = hub.session(dev)
+    brief = {}
+    for line in sess.run("show ip interface brief", timeout=60).splitlines():
+        parts = line.split()
+        if len(parts) >= 6 and parts[0][0].isalpha():
+            brief[parts[0]] = {"oper": parts[-1], "admin": parts[-2]}
+    out = []
+    for i in parsed["interfaces"]:
+        n = i["name"]
+        if n.startswith(("Async", "Group-Async", "NVI")):
+            continue
+        kind = ("loopback" if n.startswith("Loopback")
+                else "serial" if n.startswith("Serial")
+                else "vlan" if n.startswith("Vlan") else "eth")
+        b = brief.get(n, {})
+        out.append({"name": n, "kind": kind,
+                    "ip": i.get("ip"), "unnumbered": i.get("ip_unnumbered"),
+                    "description": i.get("description"),
+                    "shutdown": i.get("shutdown", False),
+                    "oper": b.get("oper", "?")})
+    t1s = []
+    for c in parsed["controllers"]:
+        state = sess.run(f"show controllers {c['type']} {c['id']} | include is ",
+                         timeout=30)
+        up = " is up" in state
+        t1s.append({"id": c["id"], "type": c["type"], "up": up,
+                    "pri": bool(c.get("pri_group")),
+                    "data_groups": len(c.get("channel_groups", []))})
+    return jsonify({"interfaces": out, "controllers": t1s})
 
 
 @app.route("/api/switch/port", methods=["POST"])

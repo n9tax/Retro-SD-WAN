@@ -56,7 +56,33 @@
     <div class="panel" id="sw-dash-panel" hidden>
       <h2>Switch overview <button id="sw-dash-refresh" class="small">&#8635;</button></h2>
       <div class="cards" id="sw-dash-cards"></div>
-      <div id="sw-dash-poe" class="hint"></div>
+      <div id="sw-port-grid" class="port-grid"></div>
+      <div class="legend">
+        <span><i class="sw" style="background:#19e05e"></i>link up</span>
+        <span><i class="sw free"></i>nothing plugged in</span>
+        <span><i class="sw" style="background:#ff3b30"></i>shutdown / err-disabled</span>
+        <span class="hint" style="margin:0">— click a port to configure it</span>
+      </div>
+      <div id="sw-port-edit" class="alloc" hidden>
+        <span class="tag mono" id="spe-name"></span>
+        <label class="checkbox"><input id="spe-enabled" type="checkbox"> enabled</label>
+        <label>VLAN <input id="spe-vlan" style="width:5em"></label>
+        <label>PoE <select id="spe-poe"><option value=""></option><option>auto</option><option>never</option><option>static</option></select></label>
+        <label>Description <input id="spe-desc" style="width:12em"></label>
+        <button id="spe-apply" class="accent small">Apply</button>
+        <button id="spe-cancel" class="small">Close</button>
+      </div>
+    </div>
+    <div class="panel" id="rtr-if-panel" hidden>
+      <h2>Interfaces &amp; trunks <button id="rtr-if-refresh" class="small">&#8635;</button></h2>
+      <div id="rtr-if-grid" class="port-grid"></div>
+      <div id="rtr-if-edit" class="alloc" hidden>
+        <span class="tag mono" id="rie-name"></span>
+        <label class="checkbox"><input id="rie-enabled" type="checkbox"> enabled</label>
+        <label>Description <input id="rie-desc" style="width:14em"></label>
+        <button id="rie-apply" class="accent small">Apply</button>
+        <button id="rie-cancel" class="small">Close</button>
+      </div>
     </div>
     <div class="panel" id="pri-panel" hidden>
       <h2>Trunk timeslots <span id="pri-name" class="mono hint" style="margin:0"></span></h2>

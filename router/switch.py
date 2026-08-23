@@ -68,6 +68,32 @@ def parse_vlan_brief(text):
     return vlans
 
 
+_IF_SHORT = [("GigabitEthernet", "Gi"), ("TenGigabitEthernet", "Te"),
+             ("FastEthernet", "Fa"), ("TwoGigabitEthernet", "Tw"),
+             ("Port-channel", "Po")]
+
+
+def short_ifname(name):
+    for long, short in _IF_SHORT:
+        if name.startswith(long):
+            return short + name[len(long):]
+    return name
+
+
+def parse_cdp_all(detail_text):
+    """`show cdp neighbors detail` -> {short local port: 'device (platform)'}."""
+    out = {}
+    for block in detail_text.split("-------------------------"):
+        dev = re.search(r"Device ID:\s*(\S+)", block)
+        port = re.search(r"Interface:\s*(\S+?),", block)
+        platform = re.search(r"Platform:\s*([^,]+),", block)
+        if dev and port:
+            name = dev.group(1).split(".")[0]
+            plat = platform.group(1).strip() if platform else ""
+            out[short_ifname(port.group(1))] = f"{name} ({plat})" if plat else name
+    return out
+
+
 def merge_ports(status_map, poe_map):
     """Join interface-status rows with PoE rows (short names match)."""
     out = []

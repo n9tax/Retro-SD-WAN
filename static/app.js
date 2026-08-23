@@ -871,15 +871,119 @@ async function loadSwitchDash() {
       card("PoE draw", watts.toFixed(1) + " W") +
       card("VLANs", d.vlans.length) +
       (errs.length ? card("err-disabled!", errs.map((p) => p.port).join(" ")) : "");
-    $("#sw-dash-poe").textContent = poeOn.length
-      ? "Powered: " + poeOn.map((p) =>
-          `${p.port} ${p.poe_device && p.poe_device !== "n/a" ? p.poe_device : ""} (${(p.poe_power || 0).toFixed(1)}W)`).join(" · ")
-      : "";
+    renderSwPortGrid(d.ports);
   } finally {
     swDashBusy = false;
   }
 }
 $("#sw-dash-refresh").addEventListener("click", (e) => busy(e.target, loadSwitchDash));
+
+// clickable switch port tiles
+let SW_DASH_PORTS = [];
+function renderSwPortGrid(ports) {
+  SW_DASH_PORTS = ports;
+  $("#sw-port-grid").innerHTML = ports.map((p, i) => {
+    const cls = p.status === "connected" ? "up"
+      : p.status === "disabled" ? "shut"
+      : p.status === "err-disabled" ? "errd" : "down";
+    const dev = p.neighbor || (p.poe_device && p.poe_device !== "n/a" ? p.poe_device : "") || p.name || "";
+    return `<div class="port ${cls}" data-pi="${i}"
+      title="${p.port} — ${p.status}, vlan ${p.vlan}${p.poe_power ? ", " + p.poe_power.toFixed(1) + "W" : ""}${dev ? " — " + dev : ""}">
+      <div class="pn">${p.port.replace(/^(Gi|Te|Fa)\d+\/\d+\//, "$1 ")}</div>
+      <div class="pv">vlan ${p.vlan}${p.poe_oper === "on" ? " ⚡" : ""}</div>
+      <div class="pd">${dev || (p.status === "connected" ? "link up" : p.status === "disabled" ? "SHUTDOWN" : "—")}</div>
+    </div>`;
+  }).join("");
+  $$("#sw-port-grid .port").forEach((el) =>
+    el.addEventListener("click", () => {
+      const p = SW_DASH_PORTS[Number(el.dataset.pi)];
+      $("#sw-port-edit").hidden = false;
+      $("#spe-name").textContent = p.port;
+      $("#spe-enabled").checked = p.status !== "disabled";
+      $("#spe-vlan").value = /^\d+$/.test(p.vlan) ? p.vlan : "";
+      $("#spe-poe").value = p.poe_admin || "";
+      $("#spe-desc").value = p.name || "";
+      $("#sw-port-edit").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }));
+}
+$("#spe-cancel").addEventListener("click", () => ($("#sw-port-edit").hidden = true));
+$("#spe-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const port = $("#spe-name").textContent;
+    const p = SW_DASH_PORTS.find((x) => x.port === port);
+    const set = {};
+    const en = $("#spe-enabled").checked;
+    if (en !== (p.status !== "disabled")) set.enabled = en;
+    const vlan = $("#spe-vlan").value.trim();
+    if (vlan && vlan !== String(p.vlan)) set.vlan = Number(vlan);
+    if ($("#spe-poe").value && $("#spe-poe").value !== p.poe_admin) set.poe = $("#spe-poe").value;
+    const desc = $("#spe-desc").value.trim();
+    if (desc !== (p.name || "")) set.description = desc;
+    if (!Object.keys(set).length) return toast("no changes on " + port);
+    const r = await api("/api/switch/port", { body: { port, set } });
+    toast(r.errors?.length ? port + ": errors — see console" : port + " updated",
+          !!r.errors?.length);
+    $("#sw-port-edit").hidden = true;
+    await loadSwitchDash();
+  })
+);
+
+// router interface tiles
+let RTR_IFS = [];
+async function loadRouterIfs() {
+  const d = await api("/api/interfaces");
+  RTR_IFS = d.interfaces;
+  $("#rtr-if-panel").hidden = false;
+  const ifTiles = d.interfaces.map((i, idx) => {
+    const up = i.oper === "up" && !i.shutdown;
+    const cls = i.shutdown ? "shut" : up ? "up" : "down";
+    const ip = i.ip ? (i.ip.address === "dhcp" ? "dhcp" : i.ip.address)
+      : i.unnumbered ? "unnum " + i.unnumbered.replace("GigabitEthernet", "Gi").replace("Loopback", "Lo") : "";
+    return `<div class="port ${cls}" data-ri="${idx}"
+      title="${i.name} — ${i.shutdown ? "admin shutdown" : i.oper}${i.description ? " — " + i.description : ""}">
+      <div class="pn">${i.name.replace("GigabitEthernet", "Gi").replace("Serial", "Se").replace("Loopback", "Lo")}</div>
+      <div class="pv">${ip || "no ip"}</div>
+      <div class="pd">${i.description || (i.shutdown ? "SHUTDOWN" : i.oper)}</div>
+    </div>`;
+  });
+  const t1Tiles = d.controllers.map((c) => `
+    <div class="port ${c.up ? "up" : "down"}" data-t1="${c.id}"
+      title="controller ${c.type} ${c.id} — ${c.up ? "up" : "down"} — click to open T1 tab">
+      <div class="pn">${c.type} ${c.id}</div>
+      <div class="pv">${c.pri ? "PRI" : ""}${c.pri && c.data_groups ? " + " : ""}${c.data_groups ? c.data_groups + " data" : ""}</div>
+      <div class="pd">${c.up ? "carrier up" : "no carrier"}</div>
+    </div>`);
+  $("#rtr-if-grid").innerHTML = ifTiles.join("") + t1Tiles.join("");
+  $$("#rtr-if-grid .port[data-ri]").forEach((el) =>
+    el.addEventListener("click", () => {
+      const i = RTR_IFS[Number(el.dataset.ri)];
+      $("#rtr-if-edit").hidden = false;
+      $("#rie-name").textContent = i.name;
+      $("#rie-enabled").checked = !i.shutdown;
+      $("#rie-desc").value = i.description || "";
+      $("#rtr-if-edit").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }));
+  $$("#rtr-if-grid .port[data-t1]").forEach((el) =>
+    el.addEventListener("click", () =>
+      $$("#tabs button").find((b) => b.dataset.tab === "t1")?.click()));
+}
+$("#rtr-if-refresh").addEventListener("click", (e) => busy(e.target, loadRouterIfs));
+$("#rie-cancel").addEventListener("click", () => ($("#rtr-if-edit").hidden = true));
+$("#rie-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const name = $("#rie-name").textContent;
+    const i = RTR_IFS.find((x) => x.name === name);
+    const en = $("#rie-enabled").checked;
+    if (!en && !confirm(`Shut down ${name}? If the app manages the router through it, you'll cut yourself off.`)) return;
+    const op = { action: "iface_update", name,
+                 description: $("#rie-desc").value.trim(),
+                 shutdown: !en };
+    const r = await api("/api/ethernet/apply", { body: op });
+    toast(r.errors?.length ? name + ": errors" : name + " updated", !!r.errors?.length);
+    $("#rtr-if-edit").hidden = true;
+    await loadRouterIfs();
+  })
+);
 
 async function loadExtGrid() {
   const isRouter = deviceRole() === "router";
@@ -888,8 +992,13 @@ async function loadExtGrid() {
   if (!isRouter) {
     $("#pri-panel").hidden = true;
     $("#recent-panel").hidden = true;
+    $("#rtr-if-panel").hidden = true;
     if (deviceRole() === "switch") loadSwitchDash().catch(() => {});
     return;
+  }
+  if (window._rtrIfDev !== DEVICE) {   // interfaces panel: once per device
+    window._rtrIfDev = DEVICE;
+    loadRouterIfs().catch(() => {});
   }
   if (extBusy) return;   // a slow poll is still running — don't stack
   extBusy = true;
