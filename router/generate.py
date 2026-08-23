@@ -271,7 +271,10 @@ def generate_ethernet_commands(op):
             cmds.append(f" description {op['description']}")
         native = " native" if op.get("native") else ""
         cmds.append(f" encapsulation dot1Q {vlan}{native}")
-        if op.get("ip"):
+        ip = str(op.get("ip") or "").strip().lower()
+        if ip == "dhcp":
+            cmds.append(" ip address dhcp")
+        elif ip:
             cmds.append(f" ip address {op['ip']} {op.get('mask', '255.255.255.0')}")
         cmds += [" no shutdown", "exit"]
         return cmds
@@ -292,6 +295,8 @@ def generate_ethernet_commands(op):
             cmds.append(f" description {d}" if d else " no description")
         if op.get("clear_ip"):
             cmds.append(" no ip address")
+        elif str(op.get("ip") or "").strip().lower() == "dhcp":
+            cmds.append(" ip address dhcp")
         elif op.get("ip"):
             cmds.append(f" ip address {op['ip']} {op.get('mask', '255.255.255.0')}")
         if "shutdown" in op:
