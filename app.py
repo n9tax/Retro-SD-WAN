@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -679,8 +680,44 @@ def api_siptrunk():
     if not cfg.get("password") and s.get("sip_trunk", {}).get("password"):
         cfg["password"] = s["sip_trunk"]["password"]   # keep stored secret
     parsed = parsed_or_refresh(dev)
+    # resolve the live DHCP gateway on the egress interface — static routes
+    # need a real next hop (IOS rejects 'dhcp' after an interface name)
+    if cfg.get("enabled") and (cfg.get("egress") or "").strip():
+        cur = gw = None
+        for line in hub.session(dev).run("show dhcp lease",
+                                         timeout=30).splitlines():
+            mi = re.search(r"Interface:\s*(\S+)", line)
+            if mi:
+                cur = mi.group(1)
+            mg = re.search(r"default-gateway addr:\s*([\d.]+)", line)
+            if mg and cur == cfg["egress"].strip():
+                gw = mg.group(1)
+        if gw:
+            cfg["gateway"] = gw
+    # resolve the SIP target's own address(es) — signaling often lives
+    # outside the provider's published media ranges, and the REGISTER has
+    # to leave via the internet interface too
+    resolve_warn = []
+    tgt = cfg.get("target") or ""
+    host = tgt.split(":", 1)[1] if ":" in tgt else ""
+    if cfg.get("enabled") and host:
+        if re.match(r"^[\d.]+$", host):
+            cfg["signaling_ips"] = [host]
+        else:
+            try:
+                cfg["signaling_ips"] = sorted(
+                    {ai[4][0] for ai in
+                     socket.getaddrinfo(host, 5060, socket.AF_INET)})
+            except OSError:
+                resolve_warn.append(
+                    f"couldn't resolve {host} from the app server — no "
+                    "signaling route added; SIP may leave via the default "
+                    "route instead of the internet interface")
     # 1) provider plumbing: routes + credentials
     cmds, warnings = dialplanmod.generate_sip_trunk_support(parsed, cfg)
+    warnings += resolve_warn
+    cfg.pop("gateway", None)        # discovered, not user config
+    cfg.pop("signaling_ips", None)  # don't persist either
     # 2) dial-peer integration: regenerate the dial plan with trunk state
     plan = dict(s.get("dial_plan", {}))
     plan["sip_trunk"] = cfg
@@ -1075,6 +1112,20 @@ def api_phones_status():
                     state, note = "failed", "no DHCP lease"
                 else:
                     note = ip
+            if state != "failed" and st_cfg.get("register", True) \
+                    and st_cfg.get("username"):
+                reg = None
+                for line in sess.run("show sip-ua register status",
+                                     timeout=30).splitlines():
+                    mm = re.match(r"^(\S+)\s+\S+\s+\d+\s+(yes|no)\b",
+                                  line.strip())
+                    if mm and mm.group(1) == st_cfg["username"]:
+                        reg = mm.group(2) == "yes"
+                if reg is True:
+                    note = "registered" + (f" · {note}" if note else "")
+                else:
+                    state = "failed"
+                    note = "NOT registered"
             if state != "failed" and n_calls:
                 state = "connected"
             trunk_status = {"target": st_cfg.get("target", ""),

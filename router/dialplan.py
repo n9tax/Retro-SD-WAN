@@ -125,10 +125,24 @@ def _cidr_to_netmask(cidr):
 
 
 def generate_sip_trunk_support(parsed, cfg):
-    """Provider-side plumbing for the SIP trunk: digest credentials and
+    """Provider-side plumbing for the SIP trunk: digest credentials,
+    REGISTER (so the provider can reach us behind NAT for inbound), and
     static routes steering the provider's subnets out the chosen interface.
     Routes are tagged `name SIPTRUNK` so regeneration replaces them cleanly."""
     cmds, warnings = [], []
+    user = (cfg.get("username") or "").strip()
+    target = (cfg.get("target") or "").strip()
+
+    # existing sip-ua block — so we only ever remove OUR lines (matched by
+    # username/target); other entries, e.g. the UDM's, must survive
+    m = re.search(r"^sip-ua[ \t]*\n((?: .*\n)*)", parsed.get("raw", ""), re.M)
+    sipua = [ln.strip() for ln in (m.group(1).splitlines() if m else [])]
+    our_auth = [s for s in sipua
+                if user and s.startswith(f"authentication username {user} ")]
+    our_creds = [s for s in sipua
+                 if user and s.startswith(f"credentials username {user} ")]
+    our_reg = [s for s in sipua
+               if target and s.startswith("registrar ") and target in s]
 
     # remove previously generated routes
     for line in parsed.get("raw", "").splitlines():
@@ -137,42 +151,66 @@ def generate_sip_trunk_support(parsed, cfg):
             cmds.append("no " + s)
 
     if not cfg.get("enabled"):
-        # also drop OUR digest credentials (matched by username — other
-        # sip-ua auth entries, e.g. for the UDM, must survive)
-        user = (cfg.get("username") or "").strip()
-        m = re.search(r"^sip-ua\n((?: .*\n)*)", parsed.get("raw", ""), re.M)
-        if user and m:
-            for line in m.group(1).splitlines():
-                s = line.strip()
-                if s.startswith(f"authentication username {user} "):
-                    cmds += ["sip-ua", " no " + s, "exit"]
+        undo = our_auth + our_creds + our_reg
+        if undo:
+            cmds += ["sip-ua"] + [" no " + s for s in undo] + ["exit"]
         if cmds:
             warnings.append("SIP trunk disabled — removed its routes/credentials")
         return cmds, warnings
 
+    # routes: IOS won't take the 'dhcp' keyword after an interface, so the
+    # caller resolves the DHCP default gateway (cfg["gateway"]) at apply time
     egress = (cfg.get("egress") or "").strip()
-    for cidr in cfg.get("subnets") or []:
-        if not str(cidr).strip():
-            continue
-        net, mask = _cidr_to_netmask(str(cidr))
-        if egress:
-            cmds.append(f"ip route {net} {mask} {egress} dhcp name SIPTRUNK")
-        else:
-            cmds.append(f"ip route {net} {mask} dhcp name SIPTRUNK")
+    gw = (cfg.get("gateway") or "").strip()
+    subnets = [str(c).strip() for c in cfg.get("subnets") or []
+               if str(c).strip()]
+    if subnets and egress and not gw:
+        warnings.append(
+            f"couldn't learn a DHCP gateway on {egress} — provider routes "
+            "NOT installed; check the interface has a lease and re-apply")
+    else:
+        # provider subnets (media) + resolved signaling addresses as /32s
+        # (the SIP server's IP is often outside the published media ranges)
+        dests = [_cidr_to_netmask(c) for c in subnets]
+        dests += [(ip, "255.255.255.255")
+                  for ip in cfg.get("signaling_ips") or []]
+        for net, mask in dests:
+            if egress and gw:
+                cmds.append(f"ip route {net} {mask} {egress} {gw} "
+                            "name SIPTRUNK")
+            elif gw:
+                cmds.append(f"ip route {net} {mask} {gw} name SIPTRUNK")
+            else:
+                cmds.append(f"ip route {net} {mask} dhcp name SIPTRUNK")
     if not (cfg.get("subnets") or []):
         warnings.append(
             "no provider subnets given — SIP traffic will follow the default "
             "route (the T1 at the show). Paste the provider's IP ranges to "
             "steer it out the internet interface.")
 
-    if cfg.get("username") and cfg.get("password"):
-        target = (cfg.get("target") or "")
+    if user and cfg.get("password"):
         realm = cfg.get("realm") or (target.split(":", 1)[1] if ":" in target
                                      else target)
-        cmds += ["sip-ua",
-                 f" authentication username {cfg['username']} "
-                 f"password {cfg['password']} realm {realm}",
-                 "exit"]
+        cmds.append("sip-ua")
+        cmds.append(f" authentication username {user} "
+                    f"password {cfg['password']} realm {realm}")
+        if cfg.get("register", True):
+            # credentials = what the gateway REGISTERs as; registrar = where.
+            # IOS keeps ONE plain registrar, so ours replaces any existing
+            # one — and IOS will also try to register every port-bound dial
+            # peer's number there (harmless rejects, but noisy).
+            cmds.append(f" credentials username {user} "
+                        f"password {cfg['password']} realm {realm}")
+            cmds.append(f" registrar {target} expires 3600")
+            foreign_reg = [s for s in sipua if s.startswith("registrar ")
+                           and target not in s]
+            for s in foreign_reg:
+                warnings.append(
+                    f"replaced existing '{s}' — IOS allows one registrar")
+        else:
+            undo = our_creds + our_reg
+            cmds += [" no " + s for s in undo]
+        cmds.append("exit")
     return cmds, warnings
 
 
