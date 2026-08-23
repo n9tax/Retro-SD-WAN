@@ -205,12 +205,20 @@ def _gmt_string(offset_sec):
     return f"GMT{sign}{h:02d}:{m:02d}"
 
 
-def spa_config(number, label, server_ip, gmt_offset_sec=-18000):
-    """Cisco SPA5xx flat-profile XML (fetched as spa<mac>.cfg via TFTP)."""
+def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None):
+    """Cisco SPA5xx flat-profile XML (fetched as spa<mac>.cfg via TFTP).
+    app_url ('host:port' of this app) enables the live XML directory
+    service in the phone's Directory menu."""
     disp = label or number
+    xmldir = ""
+    if app_url:
+        xmldir = (f"\n<XML_Directory_Service_Name>Show Directory"
+                  f"</XML_Directory_Service_Name>"
+                  f"\n<XML_Directory_Service_URL>http://{app_url}/api/prov/spadir.xml"
+                  f"</XML_Directory_Service_URL>")
     return f"""<flat-profile>
 <SPCP_Auto_Detect>No</SPCP_Auto_Detect>
-<Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>
+<Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>{xmldir}
 <Line_Enable_1_>Yes</Line_Enable_1_>
 <Proxy_1_>{server_ip}</Proxy_1_>
 <Register_1_>Yes</Register_1_>
@@ -308,8 +316,39 @@ def spa_redirect(server_ip):
 """
 
 
+SPA_DIR_PAGE = 30
+
+
+def spa_directory_menu(entries, app_url):
+    """CiscoIPPhoneMenu listing directory pages for SPA XML services."""
+    entries = sorted(entries, key=lambda e: (e.get("first") or "").lower())
+    items = []
+    for i in range(0, len(entries), SPA_DIR_PAGE):
+        page = entries[i:i + SPA_DIR_PAGE]
+        first = (page[0].get("first") or page[0]["number"])[:10]
+        last = (page[-1].get("first") or page[-1]["number"])[:10]
+        items.append(
+            f" <MenuItem><Name>{_x(first)} .. {_x(last)}</Name>"
+            f"<URL>http://{app_url}/api/prov/spadir-{i // SPA_DIR_PAGE}.xml"
+            f"</URL></MenuItem>")
+    return ('<CiscoIPPhoneMenu><Title>Show Directory</Title>\n'
+            + "\n".join(items) + "\n</CiscoIPPhoneMenu>\n")
+
+
+def spa_directory_page(entries, page):
+    entries = sorted(entries, key=lambda e: (e.get("first") or "").lower())
+    chunk = entries[page * SPA_DIR_PAGE:(page + 1) * SPA_DIR_PAGE]
+    rows = []
+    for e in chunk:
+        name = " ".join(x for x in (e.get("first"), e.get("last")) if x)[:32]
+        rows.append(f" <DirectoryEntry><Name>{_x(name)}</Name>"
+                    f"<Telephone>{e['number']}</Telephone></DirectoryEntry>")
+    return ('<CiscoIPPhoneDirectory><Title>Show Directory</Title>\n'
+            + "\n".join(rows) + "\n</CiscoIPPhoneDirectory>\n")
+
+
 def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
-                       directory_entries=None):
+                       directory_entries=None, app_url=None):
     """All bootstrap files for currently provisioned pools.
     Returns {filename: content}."""
     files = {"000000000000.cfg": polycom_master()}
@@ -339,7 +378,7 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                                                    gmt_offset_sec)
         else:
             files[f"spa{flat}.cfg"] = spa_config(number, label, server_ip,
-                                                 gmt_offset_sec)
+                                                 gmt_offset_sec, app_url)
     return files
 
 

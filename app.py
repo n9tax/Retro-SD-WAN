@@ -726,6 +726,27 @@ def api_phones_discover():
     return jsonify({"phones": found})
 
 
+def _app_url():
+    """This app's address as reachable by phones: requester-seen host, but
+    ALWAYS with our listen port (IOS's http client omits it from Host:)."""
+    host = request.host.split(":")[0]
+    return f"{host}:{load_settings()['listen']['port']}"
+
+
+@app.route("/api/prov/spadir.xml")
+def api_prov_spadir_menu():
+    return Response(
+        phonesmod.spa_directory_menu(_load_directory(), _app_url()),
+        mimetype="text/xml")
+
+
+@app.route("/api/prov/spadir-<int:page>.xml")
+def api_prov_spadir_page(page):
+    return Response(
+        phonesmod.spa_directory_page(_load_directory(), max(0, page)),
+        mimetype="text/xml")
+
+
 @app.route("/api/prov/<path:fname>")
 def api_prov_file(fname):
     dev = hub.default_id("router")
@@ -733,7 +754,8 @@ def api_prov_file(fname):
     files = phonesmod.provisioning_files(
         parsed, _cme_server_ip(parsed),
         load_settings().get("phones", {}).get("gmt_offset_sec", -18000),
-        _load_directory())
+        _load_directory(),
+        app_url=_app_url())
     if fname not in files:
         return api_error(f"no provisioning file {fname!r}", 404)
     return Response(files[fname], mimetype="text/plain")
