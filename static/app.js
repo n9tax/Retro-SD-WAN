@@ -1090,7 +1090,7 @@ async function loadExtGrid() {
   const label = { idle: "on hook", offhook: "OFF HOOK", ringing: "RINGING",
                   connected: "connected", failed: "CALL FAILED",
                   registered: "idle", unregistered: "offline" };
-  $("#ext-grid").innerHTML = d.extensions.map((x) => {
+  let tiles = d.extensions.map((x) => {
     let st = label[x.state] || x.state;
     if (x.state === "connected")
       st = (x.direction || "connected") + " " + (x.peer || "");
@@ -1100,7 +1100,21 @@ async function loadExtGrid() {
       <div class="lab">${x.label || x.where}</div>
       <div class="st">${st}</div>
     </div>`;
-  }).join("") || `<p class="hint">no extensions configured yet</p>`;
+  }).join("");
+  if (d.sip_trunk) {
+    const t = d.sip_trunk;
+    const st = t.state === "connected"
+      ? t.calls + (t.calls > 1 ? " calls up" : " call up")
+      : t.state === "failed" ? t.note : (t.note || "ready");
+    tiles += `
+    <div class="ext siptrunk ${t.state}" title="SIP trunk → ${t.target}">
+      <div class="num">SIP ☎</div>
+      <div class="lab">${(t.target || "").replace(/^(dns|ipv4):/, "")}</div>
+      <div class="st">${st}</div>
+    </div>`;
+  }
+  $("#ext-grid").innerHTML =
+    tiles || `<p class="hint">no extensions configured yet</p>`;
 
   // trunk timeslot strip
   if (d.pri) {

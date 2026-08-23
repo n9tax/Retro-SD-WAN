@@ -1045,7 +1045,36 @@ def api_phones_status():
     except Exception:
         pass
 
-    resp = {"extensions": grid, "pri": pri_slots, "recent": recent}
+    # SIP trunk tile: egress interface health + live calls on peers 910/911
+    trunk_status = None
+    st_cfg = load_settings().get("sip_trunk", {})
+    if st_cfg.get("enabled"):
+        tags = {dialplanmod.TAG_OUTSIDE + 10, dialplanmod.TAG_OUTSIDE + 11}
+        n_calls = sum(1 for legs in calls.values()
+                      if any(l["peer_tag"] in tags for l in legs))
+        state, note = "idle", ""
+        egress = (st_cfg.get("egress") or "").strip()
+        if egress:
+            ip = oper = None
+            for line in sess.run("show ip interface brief",
+                                 timeout=30).splitlines():
+                parts = line.split()
+                if len(parts) >= 6 and parts[0] == egress:
+                    ip = parts[1] if parts[1] != "unassigned" else None
+                    oper = parts[-1]
+            if oper != "up":
+                state, note = "failed", f"{egress.split('Ethernet')[-1]} down"
+            elif not ip:
+                state, note = "failed", "no DHCP lease"
+            else:
+                note = ip
+        if state != "failed" and n_calls:
+            state = "connected"
+        trunk_status = {"target": st_cfg.get("target", ""), "state": state,
+                        "note": note, "calls": n_calls}
+
+    resp = {"extensions": grid, "pri": pri_slots, "recent": recent,
+            "sip_trunk": trunk_status}
     if request.values.get("debug"):
         resp["_debug"] = {"reg_raw": reg_raw[:500], "regs": regs}
     return jsonify(resp)
