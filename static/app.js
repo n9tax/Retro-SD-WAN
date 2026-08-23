@@ -449,14 +449,26 @@ async function loadDialPlan() {
   $("#dp-access").value = d.plan.access_digit ?? "9";
   $("#dp-unknown").checked = d.plan.unknown_to_trunk !== false;
   $("#dp-exclusions").value = (d.plan.exclusions || []).join(", ");
+  const st = d.plan.sip_trunk || {};
+  $("#dp-sip-en").checked = !!st.enabled;
+  $("#dp-sip-target").value = st.target || "";
+  $("#dp-sip-user").value = st.username || "";
+  $("#dp-sip-pass").value = "";
 }
 function dialPlanFromForm() {
-  return { plan: {
+  const saved = { plan: {
     trunk_port: $("#dp-trunk").value,
     access_digit: $("#dp-access").value.trim(),
     unknown_to_trunk: $("#dp-unknown").checked,
     exclusions: $("#dp-exclusions").value.split(",").map((s) => s.trim()).filter(Boolean),
+    sip_trunk: {
+      enabled: $("#dp-sip-en").checked,
+      target: $("#dp-sip-target").value.trim(),
+      username: $("#dp-sip-user").value.trim(),
+      password: $("#dp-sip-pass").value,
+    },
   }};
+  return saved;
 }
 $("#dp-preview").addEventListener("click", (e) =>
   busy(e.target, async () => {
@@ -963,7 +975,9 @@ async function loadRouterIfs() {
   const ifTiles = d.interfaces.map((i, idx) => {
     const up = i.oper === "up" && !i.shutdown;
     const cls = i.shutdown ? "shut" : up ? "up" : "down";
-    const ip = i.ip ? (i.ip.address === "dhcp" ? "dhcp" : i.ip.address)
+    const ip = i.ip && i.ip.address === "dhcp"
+      ? (i.live_ip ? i.live_ip + " (dhcp)" : "dhcp — no lease")
+      : i.ip ? i.ip.address
       : i.unnumbered ? "unnum " + i.unnumbered.replace("GigabitEthernet", "Gi").replace("Loopback", "Lo") : "";
     return `<div class="port ${cls}" data-ri="${idx}"
       title="${i.name} — ${i.shutdown ? "admin shutdown" : i.oper}${i.description ? " — " + i.description : ""}">

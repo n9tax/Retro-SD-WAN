@@ -185,24 +185,61 @@ def generate_dial_plan(parsed, plan):
     # 4) outside line via access digit. Fixed-length patterns for the two
     #    standard NANP shapes route instantly on the last digit; the T
     #    pattern stays as catch-all for other lengths (with interdigit wait).
-    if access:
-        cmds += [f"dial-peer voice {TAG_OUTSIDE} pots",
-                 f" description outside line: dial {access} + number (dial plan)",
-                 f" destination-pattern {access}T",
-                 f" port {trunk}",
+    #    With a SIP trunk enabled, VoIP peers take preference 0 and the T1
+    #    peers become the fallback at preference 1.
+    sip = plan.get("sip_trunk") or {}
+    sip_on = bool(sip.get("enabled") and access)
+    if sip_on:
+        target = (sip.get("target") or "").strip()
+        if not re.match(r"^(dns:[\w.-]+|ipv4:[\d.:]+)$", target):
+            raise ValidationError(
+                "SIP trunk target must look like dns:sip.telnyx.com "
+                "or ipv4:1.2.3.4")
+        # VoIP peers don't strip matched digits — translation rule drops
+        # the access code before the call leaves for the provider
+        cmds += [f"voice translation-rule 990",
+                 f" rule 1 /^{re.escape(access)}/ //",
                  "exit",
-                 f"dial-peer voice {TAG_OUTSIDE + 2} pots",
-                 f" description outside line {access}+10 digits, no wait (dial plan)",
-                 f" destination-pattern {access}..........",
-                 f" port {trunk}",
-                 "exit",
-                 f"dial-peer voice {TAG_OUTSIDE + 3} pots",
-                 f" description outside line {access}+1+10 digits, no wait (dial plan)",
-                 f" destination-pattern {access}1..........",
-                 f" port {trunk}",
+                 "voice translation-profile DP-STRIP-ACCESS",
+                 " translate called 990",
                  "exit"]
-        # the explicit access digit is stripped automatically by IOS,
-        # so the trunk sees just the dialed number
+        for tag, pat, note in (
+                (TAG_OUTSIDE + 10, f"{access}..........", "10 digits"),
+                (TAG_OUTSIDE + 11, f"{access}1..........", "1+10 digits")):
+            cmds += [f"dial-peer voice {tag} voip",
+                     f" description SIP trunk outbound {note} (dial plan)",
+                     f" destination-pattern {pat}",
+                     " translation-profile outgoing DP-STRIP-ACCESS",
+                     " session protocol sipv2",
+                     f" session target {target}",
+                     " dtmf-relay rtp-nte",
+                     " codec g711ulaw",
+                     " no vad",
+                     "exit"]
+        if sip.get("username") and sip.get("password"):
+            realm = sip.get("realm") or target.split(":", 1)[1]
+            cmds += ["sip-ua",
+                     f" authentication username {sip['username']} "
+                     f"password {sip['password']} realm {realm}",
+                     "exit"]
+        warnings.append(
+            "SIP trunk is primary for outside calls; T1 is fallback. "
+            "Remember routes for the provider's SIP subnets if they must "
+            "leave via a specific interface (e.g. 'ip route <net> <mask> dhcp')")
+    t1_pref = " preference 1" if sip_on else None
+    if access:
+        for tag, pat, desc in (
+                (TAG_OUTSIDE, f"{access}T", f"outside line: dial {access} + number"),
+                (TAG_OUTSIDE + 2, f"{access}..........", f"outside line {access}+10 digits, no wait"),
+                (TAG_OUTSIDE + 3, f"{access}1..........", f"outside line {access}+1+10 digits, no wait")):
+            cmds += [f"dial-peer voice {tag} pots",
+                     f" description {desc} (dial plan)",
+                     f" destination-pattern {pat}"]
+            if t1_pref:
+                cmds.append(t1_pref)
+            cmds += [f" port {trunk}", "exit"]
+        # the explicit access digit is stripped automatically by IOS on the
+        # POTS peers, so the T1 sees just the dialed number
 
     # 5) unknown 4-digit extensions -> trunk, at low preference so any
     #    locally-defined extension (analog or SIP) always wins.

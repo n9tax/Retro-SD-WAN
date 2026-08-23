@@ -506,7 +506,9 @@ def api_interfaces():
     for line in sess.run("show ip interface brief", timeout=60).splitlines():
         parts = line.split()
         if len(parts) >= 6 and parts[0][0].isalpha():
-            brief[parts[0]] = {"oper": parts[-1], "admin": parts[-2]}
+            brief[parts[0]] = {"oper": parts[-1], "admin": parts[-2],
+                               "live_ip": parts[1]
+                               if parts[1] != "unassigned" else None}
     out = []
     for i in parsed["interfaces"]:
         n = i["name"]
@@ -518,6 +520,7 @@ def api_interfaces():
         b = brief.get(n, {})
         out.append({"name": n, "kind": kind,
                     "ip": i.get("ip"), "unnumbered": i.get("ip_unnumbered"),
+                    "live_ip": b.get("live_ip"),
                     "description": i.get("description"),
                     "shutdown": i.get("shutdown", False),
                     "oper": b.get("oper", "?")})
