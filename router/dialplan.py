@@ -113,6 +113,69 @@ def parse_exclusions(entries):
     return patterns
 
 
+def _cidr_to_netmask(cidr):
+    m = re.match(r"^(\d+\.\d+\.\d+\.\d+)/(\d+)$", cidr.strip())
+    if not m:
+        raise ValidationError(f"bad subnet {cidr!r} — use a.b.c.d/nn")
+    plen = int(m.group(2))
+    if not 0 <= plen <= 32:
+        raise ValidationError(f"bad prefix length in {cidr!r}")
+    mask = (0xffffffff << (32 - plen)) & 0xffffffff if plen else 0
+    return m.group(1), ".".join(str((mask >> b) & 255) for b in (24, 16, 8, 0))
+
+
+def generate_sip_trunk_support(parsed, cfg):
+    """Provider-side plumbing for the SIP trunk: digest credentials and
+    static routes steering the provider's subnets out the chosen interface.
+    Routes are tagged `name SIPTRUNK` so regeneration replaces them cleanly."""
+    cmds, warnings = [], []
+
+    # remove previously generated routes
+    for line in parsed.get("raw", "").splitlines():
+        s = line.strip()
+        if s.startswith("ip route ") and s.endswith(" name SIPTRUNK"):
+            cmds.append("no " + s)
+
+    if not cfg.get("enabled"):
+        # also drop OUR digest credentials (matched by username — other
+        # sip-ua auth entries, e.g. for the UDM, must survive)
+        user = (cfg.get("username") or "").strip()
+        m = re.search(r"^sip-ua\n((?: .*\n)*)", parsed.get("raw", ""), re.M)
+        if user and m:
+            for line in m.group(1).splitlines():
+                s = line.strip()
+                if s.startswith(f"authentication username {user} "):
+                    cmds += ["sip-ua", " no " + s, "exit"]
+        if cmds:
+            warnings.append("SIP trunk disabled — removed its routes/credentials")
+        return cmds, warnings
+
+    egress = (cfg.get("egress") or "").strip()
+    for cidr in cfg.get("subnets") or []:
+        if not str(cidr).strip():
+            continue
+        net, mask = _cidr_to_netmask(str(cidr))
+        if egress:
+            cmds.append(f"ip route {net} {mask} {egress} dhcp name SIPTRUNK")
+        else:
+            cmds.append(f"ip route {net} {mask} dhcp name SIPTRUNK")
+    if not (cfg.get("subnets") or []):
+        warnings.append(
+            "no provider subnets given — SIP traffic will follow the default "
+            "route (the T1 at the show). Paste the provider's IP ranges to "
+            "steer it out the internet interface.")
+
+    if cfg.get("username") and cfg.get("password"):
+        target = (cfg.get("target") or "")
+        realm = cfg.get("realm") or (target.split(":", 1)[1] if ":" in target
+                                     else target)
+        cmds += ["sip-ua",
+                 f" authentication username {cfg['username']} "
+                 f"password {cfg['password']} realm {realm}",
+                 "exit"]
+    return cmds, warnings
+
+
 def generate_dial_plan(parsed, plan):
     """plan: {trunk_port, access_digit?, unknown_to_trunk?, exclusions?: []}
     Returns (commands, warnings)."""
@@ -216,16 +279,9 @@ def generate_dial_plan(parsed, plan):
                      " codec g711ulaw",
                      " no vad",
                      "exit"]
-        if sip.get("username") and sip.get("password"):
-            realm = sip.get("realm") or target.split(":", 1)[1]
-            cmds += ["sip-ua",
-                     f" authentication username {sip['username']} "
-                     f"password {sip['password']} realm {realm}",
-                     "exit"]
         warnings.append(
-            "SIP trunk is primary for outside calls; T1 is fallback. "
-            "Remember routes for the provider's SIP subnets if they must "
-            "leave via a specific interface (e.g. 'ip route <net> <mask> dhcp')")
+            "SIP trunk is primary for outside calls; T1 is fallback "
+            "(credentials and provider routes come from the SIP Trunk panel)")
     t1_pref = " preference 1" if sip_on else None
     if access:
         for tag, pat, desc in (

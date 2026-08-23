@@ -647,6 +647,8 @@ def api_dialplan():
                                           for p in managed]})
     body = request.json or {}
     plan = body.get("plan", {})
+    # the SIP trunk has its own panel; its stored config always rides along
+    plan["sip_trunk"] = load_settings().get("sip_trunk", {})
     parsed = parsed_or_refresh(dev)
     cmds, warnings = dialplanmod.generate_dial_plan(parsed, plan)
     if body.get("preview"):
@@ -657,6 +659,41 @@ def api_dialplan():
     save_settings(s)
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/siptrunk", methods=["GET", "POST"])
+def api_siptrunk():
+    dev = req_device("router")
+    s = load_settings()
+    if request.method == "GET":
+        parsed = parsed_or_refresh(dev)
+        ifaces = [i["name"] for i in parsed["interfaces"]
+                  if not i["name"].startswith(("Async", "Group-Async", "NVI"))]
+        cfg = dict(s.get("sip_trunk", {}))
+        cfg.pop("password", None)
+        cfg["password_set"] = bool(s.get("sip_trunk", {}).get("password"))
+        return jsonify({"trunk": cfg, "interfaces": ifaces})
+    body = request.json or {}
+    cfg = body.get("trunk", {})
+    if not cfg.get("password") and s.get("sip_trunk", {}).get("password"):
+        cfg["password"] = s["sip_trunk"]["password"]   # keep stored secret
+    parsed = parsed_or_refresh(dev)
+    # 1) provider plumbing: routes + credentials
+    cmds, warnings = dialplanmod.generate_sip_trunk_support(parsed, cfg)
+    # 2) dial-peer integration: regenerate the dial plan with trunk state
+    plan = dict(s.get("dial_plan", {}))
+    plan["sip_trunk"] = cfg
+    dp_cmds, dp_warn = dialplanmod.generate_dial_plan(parsed, plan)
+    all_cmds = cmds + dp_cmds
+    if body.get("preview"):
+        return jsonify({"commands": all_cmds, "warnings": warnings + dp_warn})
+    results, errors = hub.session(dev).apply_config(all_cmds)
+    s["sip_trunk"] = cfg
+    save_settings(s)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": all_cmds,
+                    "warnings": warnings + dp_warn,
                     "results": results, "errors": errors})
 
 

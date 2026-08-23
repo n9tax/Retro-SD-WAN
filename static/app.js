@@ -410,6 +410,7 @@ async function loadPeers() {
   VOICE_PORT_NAMES = d.voice_ports;
   renderPeerTable();
   loadDialPlan().catch(() => {});
+  loadSipTrunk().catch(() => {});
 }
 
 // ---------- call-path tracer ----------
@@ -449,11 +450,6 @@ async function loadDialPlan() {
   $("#dp-access").value = d.plan.access_digit ?? "9";
   $("#dp-unknown").checked = d.plan.unknown_to_trunk !== false;
   $("#dp-exclusions").value = (d.plan.exclusions || []).join(", ");
-  const st = d.plan.sip_trunk || {};
-  $("#dp-sip-en").checked = !!st.enabled;
-  $("#dp-sip-target").value = st.target || "";
-  $("#dp-sip-user").value = st.username || "";
-  $("#dp-sip-pass").value = "";
 }
 function dialPlanFromForm() {
   const saved = { plan: {
@@ -461,12 +457,6 @@ function dialPlanFromForm() {
     access_digit: $("#dp-access").value.trim(),
     unknown_to_trunk: $("#dp-unknown").checked,
     exclusions: $("#dp-exclusions").value.split(",").map((s) => s.trim()).filter(Boolean),
-    sip_trunk: {
-      enabled: $("#dp-sip-en").checked,
-      target: $("#dp-sip-target").value.trim(),
-      username: $("#dp-sip-user").value.trim(),
-      password: $("#dp-sip-pass").value,
-    },
   }};
   return saved;
 }
@@ -489,6 +479,55 @@ $("#dp-apply").addEventListener("click", (e) =>
         : "✓ dial plan applied" +
           (r.warnings.length ? "\n! " + r.warnings.join("\n! ") : ""));
     toast(r.errors.length ? "applied with errors" : "dial plan applied", !!r.errors.length);
+    await loadPeers();
+  })
+);
+
+// ---------- SIP trunk ----------
+async function loadSipTrunk() {
+  const d = await api("/api/siptrunk");
+  const t = d.trunk || {};
+  $("#st-en").checked = !!t.enabled;
+  $("#st-target").value = t.target || "";
+  $("#st-user").value = t.username || "";
+  $("#st-pass").value = "";
+  $("#st-pass").placeholder = t.password_set ? "(kept if blank)" : "";
+  $("#st-realm").value = t.realm || "";
+  $("#st-subnets").value = (t.subnets || []).join(", ");
+  $("#st-egress").innerHTML = `<option value="">default routing</option>` +
+    d.interfaces.map((i) =>
+      `<option ${i === t.egress ? "selected" : ""}>${i}</option>`).join("");
+}
+function sipTrunkFromForm() {
+  return { trunk: {
+    enabled: $("#st-en").checked,
+    target: $("#st-target").value.trim(),
+    username: $("#st-user").value.trim(),
+    password: $("#st-pass").value,
+    realm: $("#st-realm").value.trim(),
+    egress: $("#st-egress").value,
+    subnets: $("#st-subnets").value.split(",").map((s) => s.trim()).filter(Boolean),
+  }};
+}
+$("#st-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/siptrunk", { body: { ...sipTrunkFromForm(), preview: true } });
+    $("#st-out").hidden = false;
+    $("#st-out").textContent =
+      (r.warnings.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "") +
+      r.commands.join("\n");
+  })
+);
+$("#st-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/siptrunk", { body: sipTrunkFromForm() });
+    $("#st-out").hidden = false;
+    $("#st-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length
+        ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+        : "✓ SIP trunk applied" +
+          (r.warnings.length ? "\n! " + r.warnings.join("\n! ") : ""));
+    toast(r.errors.length ? "applied with errors" : "SIP trunk applied", !!r.errors.length);
     await loadPeers();
   })
 );

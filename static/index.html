@@ -302,18 +302,35 @@
         <label style="flex:1">Excluded ranges (blocked from trunk)
           <input id="dp-exclusions" placeholder="1900-1999, 976" style="width:100%"></label>
       </div>
-      <div class="form-row">
-        <label class="checkbox"><input id="dp-sip-en" type="checkbox">
-          SIP trunk for outside calls (T1 becomes fallback)</label>
-        <label>Target <input id="dp-sip-target" placeholder="dns:sip.telnyx.com" style="width:13em"></label>
-        <label>Username <input id="dp-sip-user" style="width:9em"></label>
-        <label>Password <input id="dp-sip-pass" type="password" style="width:9em"></label>
-      </div>
       <div class="btn-row">
         <button id="dp-preview">Preview</button>
         <button id="dp-apply" class="accent">Apply dial plan</button>
       </div>
       <pre id="dp-out" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
+      <h2>SIP Trunk</h2>
+      <p class="hint">Outside calls via a SIP provider (e.g. Telnyx), with the T1 as
+        automatic fallback. Apply configures everything: digest credentials, static
+        routes steering the provider's subnets out your internet interface, and the
+        outbound dial peers (dial the outside-line digit + number as usual).</p>
+      <div class="form-row">
+        <label class="checkbox"><input id="st-en" type="checkbox"> enabled</label>
+        <label>Target <input id="st-target" placeholder="dns:sip.telnyx.com" style="width:13em"></label>
+        <label>Username <input id="st-user" style="width:9em"></label>
+        <label>Password <input id="st-pass" type="password" placeholder="(kept if blank)" style="width:9em"></label>
+        <label>Realm <input id="st-realm" placeholder="(from target)" style="width:9em"></label>
+      </div>
+      <div class="form-row">
+        <label>Internet via <select id="st-egress"><option value="">default routing</option></select></label>
+        <label style="flex:1">Provider SIP/media subnets (from their docs)
+          <input id="st-subnets" placeholder="192.76.120.0/24, 64.16.250.0/24" style="width:100%"></label>
+      </div>
+      <div class="btn-row">
+        <button id="st-preview">Preview</button>
+        <button id="st-apply" class="accent">Apply SIP trunk</button>
+      </div>
+      <pre id="st-out" class="mono-block" hidden></pre>
     </div>
     <div class="panel">
       <h2>Call-path tracer</h2>
