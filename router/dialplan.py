@@ -143,6 +143,7 @@ def generate_sip_trunk_support(parsed, cfg):
                  if user and s.startswith(f"credentials username {user} ")]
     our_reg = [s for s in sipua
                if target and s.startswith("registrar ") and target in s]
+    our_nat = [s for s in sipua if s.startswith("nat symmetric")]
 
     # remove previously generated routes
     for line in parsed.get("raw", "").splitlines():
@@ -151,7 +152,7 @@ def generate_sip_trunk_support(parsed, cfg):
             cmds.append("no " + s)
 
     if not cfg.get("enabled"):
-        undo = our_auth + our_creds + our_reg
+        undo = our_auth + our_creds + our_reg + our_nat
         if undo:
             cmds += ["sip-ua"] + [" no " + s for s in undo] + ["exit"]
         if cmds:
@@ -194,24 +195,31 @@ def generate_sip_trunk_support(parsed, cfg):
         cmds.append("sip-ua")
         cmds.append(f" authentication username {user} "
                     f"password {cfg['password']} realm {realm}")
+        # NAT traversal: symmetric RTP so the provider latches onto where
+        # our audio really comes from (the SDP advertises a private IP)
+        cmds.append(" nat symmetric role active")
         if cfg.get("register", True):
             # credentials = what the gateway REGISTERs as; registrar = where.
-            # IOS keeps ONE plain registrar and silently IGNORES a second
-            # one, so any existing registrar must be removed first. IOS
-            # will also try to register every port-bound dial peer's number
-            # there (harmless rejects, but noisy).
-            foreign_reg = [s for s in sipua if s.startswith("registrar ")
-                           and target not in s]
-            for s in foreign_reg:
+            # IOS keeps ONE plain registrar and silently IGNORES a re-issue
+            # while any exists, so an old/changed line must be removed
+            # first. IOS will also try to register every port-bound dial
+            # peer's number there (harmless rejects, but noisy).
+            # Short expiry = a REGISTER every minute, which doubles as the
+            # NAT-pinhole keepalive on the hotspot.
+            new_reg = f"registrar {target} expires 60"
+            for s in [x for x in sipua if x.startswith("registrar ")]:
+                if s == new_reg:
+                    continue
                 # 'no registrar' takes no target args (just the index, if any)
                 tok = s.split()
                 idx = tok[1] if len(tok) > 1 and tok[1].isdigit() else ""
                 cmds.append((" no registrar " + idx).rstrip())
-                warnings.append(
-                    f"removed existing '{s}' — IOS allows one registrar")
+                if target not in s:
+                    warnings.append(
+                        f"removed existing '{s}' — IOS allows one registrar")
             cmds.append(f" credentials username {user} "
                         f"password {cfg['password']} realm {realm}")
-            cmds.append(f" registrar {target} expires 3600")
+            cmds.append(f" {new_reg}")
         else:
             undo = our_creds + our_reg
             cmds += [" no " + s for s in undo]
