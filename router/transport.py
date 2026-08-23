@@ -160,6 +160,18 @@ class SSHTransport:
             "-oHostKeyAlgorithms=+ssh-rsa",
             "-oPubkeyAcceptedAlgorithms=+ssh-rsa",
         ]
+        # Run ssh on a real (non-controlling) pty sized WIDE, so the remote
+        # device's terminal is wide too — otherwise IOS's line editor wraps
+        # and mangles commands longer than the terminal width. The password
+        # still arrives via SSH_ASKPASS, so no controlling-tty tricks needed.
+        import fcntl
+        import pty as _pty
+        import struct
+        import termios
+        master, slave = _pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 100, 500, 0, 0))
+        self.master = master
         self.proc = subprocess.Popen(
             ["ssh", "-tt", "-p", str(port),
              "-oStrictHostKeyChecking=no", "-oUserKnownHostsFile=/dev/null",
@@ -169,18 +181,17 @@ class SSHTransport:
              "-oPubkeyAuthentication=no",
              *legacy,
              f"{username or 'admin'}@{host}"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, env=env, close_fds=True,
-            start_new_session=True)
-        os.set_blocking(self.proc.stdout.fileno(), False)
+            stdin=slave, stdout=slave, stderr=slave,
+            env=env, close_fds=True, start_new_session=True)
+        os.close(slave)
+        os.set_blocking(master, False)
 
     def write(self, data: bytes):
-        self.proc.stdin.write(data)
-        self.proc.stdin.flush()
+        self._os.write(self.master, data)
 
     def read_available(self) -> bytes:
         try:
-            data = self._os.read(self.proc.stdout.fileno(), 4096)
+            data = self._os.read(self.master, 4096)
             if data == b"":
                 raise ConnectionError("ssh session closed")
             return data
@@ -189,10 +200,19 @@ class SSHTransport:
                 raise ConnectionError(
                     f"ssh exited with code {self.proc.returncode}")
             return b""
+        except OSError:
+            if self.proc.poll() is not None:
+                raise ConnectionError(
+                    f"ssh exited with code {self.proc.returncode}")
+            return b""
 
     def close(self):
         try:
             self.proc.terminate()
+        except Exception:
+            pass
+        try:
+            self._os.close(self.master)
         except Exception:
             pass
         try:

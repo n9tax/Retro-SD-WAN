@@ -13,8 +13,10 @@ from .transport import SerialTransport, TelnetTransport, SSHTransport
 # Matches the tail of the buffer when the router is sitting at a prompt.
 PROMPT_RE = re.compile(r"([\w.\-]+)(\((?:config[^)]*|[\w-]+)\))?([#>])\s*$")
 MORE_RE = re.compile(r"--\s?[Mm]ore\s?--\s*$")
-# [confirm], [yes/no]:, and filename prompts like "Create directory filename [media]?"
-CONFIRM_RE = re.compile(r"\[confirm\]\s*$|\[yes/no\]:\s*$|\]\?\s*$")
+# [confirm], [yes/no]:, default-answer prompts like "delete all entries? [no]:",
+# and filename prompts like "Create directory filename [media]?"
+CONFIRM_RE = re.compile(
+    r"\[confirm\]\s*$|\[yes/no\]:\s*$|\[(?:yes|no)\]:\s*$|\]\?\s*$")
 # Async console log lines (e.g. "*Aug 22 17:41:38.959: %LINEPROTO-5-UPDOWN: ...")
 # can land AFTER the prompt; ignore them when deciding whether we're at one.
 LOG_LINE_RE = re.compile(r"^\s*(\*|\.|%[A-Z0-9_]+-\d+-)")
@@ -111,9 +113,13 @@ class RouterSession:
                     self._write(b" ")
                     continue
                 if CONFIRM_RE.search(tail):
-                    # answer destructive-command confirmations affirmatively;
-                    # plain \r confirms [confirm], "yes" answers [yes/no]
-                    self._write(b"yes\r" if "[yes/no]" in tail else b"\r")
+                    # answer confirmations affirmatively: "yes" for yes/no
+                    # style prompts (incl. "...? [no]:"), plain \r for
+                    # [confirm] and filename prompts
+                    if re.search(r"\[(?:yes/no|yes|no)\]:\s*$", tail):
+                        self._write(b"yes\r")
+                    else:
+                        self._write(b"\r")
                     buf += b" (confirmed) "
                     continue
                 text = buf.decode("ascii", "replace")
@@ -214,7 +220,10 @@ class RouterSession:
         """Send one exec command, return output with echo+prompt stripped."""
         # Drain any noise (console logging messages etc.) before sending.
         self.transport.read_available()
-        self._write(command.encode() + b"\r")
+        # Ctrl-U first: kills any stale partial input left in the line
+        # editor by an earlier interrupted write, which would otherwise be
+        # prepended to this command and corrupt it.
+        self._write(b"\x15" + command.encode() + b"\r")
         text, m = self._wait_prompt(timeout)
         text = text[:m.start()].rstrip()
         # Strip the echoed command (first line).
