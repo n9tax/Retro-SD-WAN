@@ -1,0 +1,1344 @@
+#!/usr/bin/env python3
+"""Cisco Network Manager — web GUI for retro-telephony network configuration.
+
+Manages multiple Cisco IOS devices (voice routers, Catalyst switches) over
+serial consoles or telnet vtys, and serves a single-page GUI for T1/PRI
+provisioning, call routing, ethernet/VLAN management, switch port + PoE
+control, and call-history collection for simulated billing.
+"""
+import base64
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+
+from flask import Flask, jsonify, request, send_from_directory, Response
+
+from router.session import RouterSession, RouterError
+from router.parser import parse_running_config
+from router.generate import (generate_t1_commands, generate_dial_peer_commands,
+                             generate_ethernet_commands, generate_ospf_commands,
+                             generate_plar_commands,
+                             ValidationError,
+                             DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
+from router import cdr as cdrmod
+from router import switch as switchmod
+from router import phones as phonesmod
+from router import security as secmod
+from router import dialplan as dialplanmod
+from router import ivr as ivrmod
+from router import pathtrace as pathmod
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE, "config.json")
+DATA_DIR = os.path.join(BASE, "data")
+
+DEFAULT_DEVICES = [
+    {
+        "id": "n9taxbell", "name": "n9taxbell (2851)", "role": "router",
+        "transport": "serial",
+        "serial": {"port": "/dev/ttyS0", "baud": 9600},
+        "telnet": {"host": "172.24.9.1", "port": 23},
+        "enable_password": "cisco", "login_password": "cisco", "login_username": "",
+    },
+    {
+        "id": "switch1", "name": "3850 48P", "role": "switch",
+        "transport": "serial",
+        "serial": {"port": "/dev/ttyUSB0", "baud": 9600},
+        "telnet": {"host": "172.24.9.2", "port": 23},
+        "enable_password": "cisco", "login_password": "cisco", "login_username": "",
+    },
+]
+
+DEFAULT_SETTINGS = {
+    "devices": DEFAULT_DEVICES,
+    "billing": {"rate_per_minute": 0.10, "minimum_sec": 0},
+    "cdr_autopoll": {"enabled": False, "interval_sec": 60},
+    "listen": {"host": "0.0.0.0", "port": 8080},
+    "https": {"enabled": False},
+    "ui_password": "",
+    "phones": {"gmt_offset_sec": -18000},  # phone display timezone (UTC-5)
+}
+
+_settings_lock = threading.Lock()
+
+
+def load_settings():
+    with _settings_lock:
+        stored = {}
+        if os.path.exists(CONFIG_PATH):
+            with open(CONFIG_PATH) as f:
+                stored = json.load(f)
+        merged = json.loads(json.dumps(DEFAULT_SETTINGS))
+        for k, v in stored.items():
+            if k == "devices":
+                merged["devices"] = v
+            elif isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k].update(v)
+            else:
+                merged[k] = v
+        # migrate a legacy single-device config
+        if "devices" not in stored and any(
+                k in stored for k in ("transport", "serial", "telnet")):
+            d = dict(DEFAULT_DEVICES[0])
+            for k in ("transport", "serial", "telnet", "enable_password",
+                      "login_password", "login_username"):
+                if k in stored:
+                    d[k] = stored[k]
+            merged["devices"][0] = d
+        return merged
+
+
+def save_settings(s):
+    with _settings_lock:
+        with open(CONFIG_PATH, "w") as f:
+            json.dump(s, f, indent=2)
+
+
+app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="")
+store = cdrmod.CdrStore(os.path.join(DATA_DIR, "cdr.sqlite"))
+
+
+class DeviceHub:
+    """One RouterSession + cached parsed state per configured device."""
+
+    def __init__(self):
+        self.sessions = {}
+        self.state = {}
+        self.lock = threading.Lock()
+
+    def device_conf(self, dev_id):
+        for d in load_settings()["devices"]:
+            if d["id"] == dev_id:
+                return d
+        raise ValidationError(f"unknown device {dev_id!r}")
+
+    def ids(self):
+        return [d["id"] for d in load_settings()["devices"]]
+
+    def default_id(self, role=None):
+        for d in load_settings()["devices"]:
+            if role is None or d.get("role") == role:
+                return d["id"]
+        raise ValidationError(f"no configured device with role {role!r}")
+
+    def session(self, dev_id) -> RouterSession:
+        with self.lock:
+            if dev_id not in self.sessions:
+                self.device_conf(dev_id)  # validate id
+                self.sessions[dev_id] = RouterSession(
+                    lambda d=dev_id: self.device_conf(d))
+            return self.sessions[dev_id]
+
+    def dev_state(self, dev_id):
+        with self.lock:
+            return self.state.setdefault(dev_id, {
+                "raw_config": "", "parsed": None,
+                "version": "", "last_refresh": None})
+
+    def drop_session(self, dev_id):
+        with self.lock:
+            s = self.sessions.pop(dev_id, None)
+        if s:
+            s.disconnect()
+
+
+hub = DeviceHub()
+
+
+def req_device(role=None):
+    """Resolve the device id for this request (query param or JSON body)."""
+    dev = request.values.get("device")
+    if not dev and request.is_json:
+        dev = (request.json or {}).get("device")
+    return dev or hub.default_id(role)
+
+
+_LOGLINE_RE = re.compile(r"^\*\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}")
+
+
+def refresh_state(dev_id):
+    session = hub.session(dev_id)
+    raw = session.run("show running-config", timeout=240)
+    # async console log lines can interleave with the transfer; drop them
+    raw = "\n".join(l for l in raw.splitlines() if not _LOGLINE_RE.match(l))
+    version = session.run("show version", timeout=60)
+    st = hub.dev_state(dev_id)
+    st["raw_config"] = raw
+    st["parsed"] = parse_running_config(raw)
+    st["version"] = version
+    st["last_refresh"] = time.time()
+    return st
+
+
+def parsed_or_refresh(dev_id):
+    st = hub.dev_state(dev_id)
+    if st["parsed"] is None:
+        refresh_state(dev_id)
+    return hub.dev_state(dev_id)["parsed"]
+
+
+def api_error(e, code=500):
+    return jsonify({"error": str(e)}), code
+
+
+@app.errorhandler(RouterError)
+def _router_err(e):
+    return api_error(e, 502)
+
+
+@app.errorhandler(ValidationError)
+def _val_err(e):
+    return api_error(e, 400)
+
+
+@app.before_request
+def _ui_auth():
+    # Phones and the router fetch provisioning/media files unauthenticated.
+    if request.path.startswith(("/api/prov/", "/api/media/")):
+        return None
+    pw = load_settings().get("ui_password")
+    if not pw:
+        return None
+    auth = request.headers.get("Authorization", "")
+    if auth.startswith("Basic "):
+        try:
+            decoded = base64.b64decode(auth[6:]).decode()
+            if decoded.split(":", 1)[-1] == pw:
+                return None
+        except Exception:
+            pass
+    return Response("auth required", 401,
+                    {"WWW-Authenticate": 'Basic realm="cisco-network-manager"'})
+
+
+@app.route("/")
+def index():
+    return send_from_directory(app.static_folder, "index.html")
+
+
+# ---------------- devices / status ----------------
+
+@app.route("/api/devices")
+def api_devices():
+    out = []
+    for d in load_settings()["devices"]:
+        sess = hub.sessions.get(d["id"])
+        st = hub.dev_state(d["id"])
+        out.append({
+            "id": d["id"], "name": d["name"], "role": d.get("role", "router"),
+            "transport": d.get("transport", "serial"),
+            "connected": bool(sess and sess.connected),
+            "hostname": sess.hostname if sess else None,
+            "last_refresh": st["last_refresh"],
+        })
+    return jsonify({"devices": out})
+
+
+@app.route("/api/state")
+def api_state():
+    dev = req_device()
+    conf = hub.device_conf(dev)
+    sess = hub.sessions.get(dev)
+    st = hub.dev_state(dev)
+    parsed = st["parsed"]
+    summary = None
+    if parsed:
+        summary = {
+            "hostname": parsed["hostname"],
+            "isdn_switch_type": parsed["isdn_switch_type"],
+            "controllers": len(parsed["controllers"]),
+            "dial_peers": len(parsed["dial_peers"]),
+            "voice_ports": len(parsed["voice_ports"]),
+            "interfaces": len(parsed["interfaces"]),
+        }
+    ver_line, uptime = "", ""
+    for line in st["version"].splitlines():
+        if line.startswith("Cisco IOS"):
+            ver_line = line
+        if "uptime is" in line:
+            uptime = line.strip()
+    return jsonify({
+        "device": dev, "role": conf.get("role", "router"), "name": conf["name"],
+        "connected": bool(sess and sess.connected),
+        "transport": sess.describe() if sess else "disconnected",
+        "last_error": sess.last_error if sess else None,
+        "hostname": sess.hostname if sess else None,
+        "version": ver_line, "uptime": uptime,
+        "last_refresh": st["last_refresh"],
+        "summary": summary,
+        "options": {"ds0_signaling": DS0_SIGNALING_TYPES,
+                    "pri_switch_types": PRI_SWITCH_TYPES},
+    })
+
+
+@app.route("/api/connect", methods=["POST"])
+def api_connect():
+    dev = req_device()
+    kind = (request.json or {}).get("transport")
+    desc = hub.session(dev).connect(kind)
+    return jsonify({"ok": True, "transport": desc})
+
+
+@app.route("/api/refresh", methods=["POST"])
+def api_refresh():
+    dev = req_device()
+    st = refresh_state(dev)
+    return jsonify({"ok": True, "hostname": st["parsed"]["hostname"],
+                    "last_refresh": st["last_refresh"]})
+
+
+@app.route("/api/config/raw")
+def api_raw_config():
+    dev = req_device()
+    parsed_or_refresh(dev)
+    return Response(hub.dev_state(dev)["raw_config"], mimetype="text/plain")
+
+
+@app.route("/api/save", methods=["POST"])
+def api_save():
+    dev = req_device()
+    ok = hub.session(dev).save_config()
+    return jsonify({"ok": ok})
+
+
+@app.route("/api/command", methods=["POST"])
+def api_command():
+    dev = req_device()
+    cmd = (request.json or {}).get("command", "").strip()
+    if not cmd:
+        return api_error("empty command", 400)
+    if cmd.lower().startswith(("reload", "erase", "format", "delete /force")):
+        return api_error("blocked: use the console cable for destructive "
+                         f"commands like {cmd.split()[0]!r}", 400)
+    out = hub.session(dev).run(cmd, timeout=120)
+    return jsonify({"output": out})
+
+
+# ---------------- T1 / PRI (router) ----------------
+
+@app.route("/api/t1")
+def api_t1():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    ctrls = []
+    for c in parsed["controllers"]:
+        c = dict(c)
+        related = {}
+        for i in parsed["interfaces"]:
+            if i["name"].startswith(f"Serial{c['id']}:"):
+                related[i["name"].rsplit(":", 1)[1]] = i
+        c["serial_interfaces"] = related
+        ctrls.append(c)
+    return jsonify({"controllers": ctrls,
+                    "isdn_switch_type": parsed["isdn_switch_type"]})
+
+
+def _t1_commands(dev, desired):
+    parsed = parsed_or_refresh(dev)
+    current = next((c for c in parsed["controllers"]
+                    if c["id"] == desired.get("controller")), None)
+    if current is None:
+        raise ValidationError(f"controller T1 {desired.get('controller')!r} "
+                              "not present on this device")
+    return generate_t1_commands(current, desired, parsed["isdn_switch_type"])
+
+
+@app.route("/api/t1/preview", methods=["POST"])
+def api_t1_preview():
+    dev = req_device("router")
+    cmds, warnings = _t1_commands(dev, request.json or {})
+    return jsonify({"commands": cmds, "warnings": warnings})
+
+
+@app.route("/api/t1/apply", methods=["POST"])
+def api_t1_apply():
+    dev = req_device("router")
+    cmds, warnings = _t1_commands(dev, request.json or {})
+    results, errors = hub.session(dev).apply_config(cmds, timeout=30)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+# ---------------- ethernet (router) ----------------
+
+ETH_PREFIXES = ("GigabitEthernet", "FastEthernet", "Ethernet", "Loopback", "Vlan")
+
+
+@app.route("/api/ethernet")
+def api_ethernet():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    brief = hub.session(dev).run("show ip interface brief", timeout=60)
+    status = {}
+    for line in brief.splitlines():
+        parts = line.split()
+        if len(parts) >= 6 and parts[0][0].isalpha():
+            status[parts[0]] = {"oper": parts[-1], "admin_line": parts[-2]}
+    ifaces = []
+    for i in parsed["interfaces"]:
+        if not i["name"].startswith(ETH_PREFIXES):
+            continue
+        row = dict(i)
+        row.pop("raw_lines", None)
+        row["is_subif"] = "." in i["name"]
+        row.update(status.get(i["name"], {}))
+        ifaces.append(row)
+    return jsonify({"interfaces": ifaces})
+
+
+@app.route("/api/ethernet/preview", methods=["POST"])
+def api_ethernet_preview():
+    cmds = generate_ethernet_commands(request.json or {})
+    return jsonify({"commands": cmds})
+
+
+@app.route("/api/ethernet/apply", methods=["POST"])
+def api_ethernet_apply():
+    dev = req_device("router")
+    cmds = generate_ethernet_commands(request.json or {})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+# ---------------- OSPF (router) ----------------
+
+@app.route("/api/ospf")
+def api_ospf():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    ifnames = [i["name"] for i in parsed["interfaces"]
+               if not i["name"].startswith(("Async", "Group-Async"))]
+    return jsonify({"processes": parsed["ospf"], "interfaces": ifnames})
+
+
+def _ospf_commands(dev, desired):
+    parsed = parsed_or_refresh(dev)
+    current = next((p for p in parsed["ospf"]
+                    if p["process_id"] == int(desired.get("process_id", -1))), None)
+    return generate_ospf_commands(current, desired)
+
+
+@app.route("/api/ospf/preview", methods=["POST"])
+def api_ospf_preview():
+    dev = req_device("router")
+    cmds, warnings = _ospf_commands(dev, request.json or {})
+    return jsonify({"commands": cmds, "warnings": warnings})
+
+
+@app.route("/api/ospf/apply", methods=["POST"])
+def api_ospf_apply():
+    dev = req_device("router")
+    cmds, warnings = _ospf_commands(dev, request.json or {})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/ospf/status")
+def api_ospf_status():
+    dev = req_device("router")
+    sess = hub.session(dev)
+    return jsonify({
+        "neighbors": sess.run("show ip ospf neighbor", timeout=60),
+        "interfaces": sess.run("show ip ospf interface brief", timeout=60),
+        "routes": sess.run("show ip route ospf", timeout=60),
+    })
+
+
+# ---------------- switch ports / PoE / VLANs ----------------
+
+@app.route("/api/switch/overview")
+def api_switch_overview():
+    dev = req_device("switch")
+    sess = hub.session(dev)
+    status = switchmod.parse_interface_status(
+        sess.run("show interface status", timeout=90))
+    poe = switchmod.parse_power_inline(
+        sess.run("show power inline", timeout=60))
+    vlans = switchmod.parse_vlan_brief(
+        sess.run("show vlan brief", timeout=60))
+    return jsonify({"ports": switchmod.merge_ports(status, poe),
+                    "vlans": vlans})
+
+
+@app.route("/api/switch/port", methods=["POST"])
+def api_switch_port():
+    dev = req_device("switch")
+    body = request.json or {}
+    cmds = switchmod.generate_port_commands(body.get("port", ""),
+                                            body.get("set", {}))
+    results, errors = hub.session(dev).apply_config(cmds)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/switch/vlan", methods=["POST"])
+def api_switch_vlan():
+    dev = req_device("switch")
+    body = request.json or {}
+    cmds = switchmod.generate_vlan_commands(body.get("id"),
+                                            body.get("name"),
+                                            delete=body.get("delete", False))
+    results, errors = hub.session(dev).apply_config(cmds)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+# ---------------- dial peers (router) ----------------
+
+@app.route("/api/dialpeers")
+def api_dialpeers():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    return jsonify({"dial_peers": parsed["dial_peers"],
+                    "voice_ports": [v["name"] for v in parsed["voice_ports"]]})
+
+
+@app.route("/api/dialpeers/trace", methods=["POST"])
+def api_dialpeers_trace():
+    """Trace where one number, or a sampled range, would route on this device."""
+    dev = req_device("router")
+    body = request.json or {}
+    sess = hub.session(dev)
+    numbers = []
+    if body.get("range_start") and body.get("range_end"):
+        numbers = pathmod.sample_range(body["range_start"], body["range_end"])
+    elif body.get("number"):
+        numbers = [str(body["number"]).strip()]
+    if not numbers:
+        return api_error("give a number or a range", 400)
+    results = []
+    for num in numbers:
+        if not re.match(r"^[\d*#]{1,20}$", num):
+            continue
+        parsed = pathmod.parse_dialplan(
+            sess.run(f"show dialplan number {num}", timeout=30))
+        if parsed["no_match"]:
+            # variable-length (T) patterns only appear with the timeout keyword
+            parsed = pathmod.parse_dialplan(
+                sess.run(f"show dialplan number {num} timeout", timeout=30))
+        winner = next((p for p in parsed["peers"]
+                       if p["tag"] == parsed["winner_tag"]), None)
+        results.append({
+            "number": num,
+            "no_match": parsed["no_match"],
+            "winner_tag": parsed["winner_tag"],
+            "hop": pathmod.describe_hop(winner) if winner else None,
+            "peers": [{**p, "hop": pathmod.describe_hop(p),
+                       "is_winner": p["tag"] == parsed["winner_tag"]}
+                      for p in parsed["peers"]],
+        })
+    return jsonify({"results": results})
+
+
+@app.route("/api/dialpeers/preview", methods=["POST"])
+def api_dialpeers_preview():
+    body = request.json or {}
+    cmds = generate_dial_peer_commands(body.get("peer", {}),
+                                       delete=body.get("delete", False))
+    return jsonify({"commands": cmds})
+
+
+@app.route("/api/dialpeers/apply", methods=["POST"])
+def api_dialpeers_apply():
+    dev = req_device("router")
+    body = request.json or {}
+    cmds = generate_dial_peer_commands(body.get("peer", {}),
+                                       delete=body.get("delete", False))
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+# ---------------- dial plan ----------------
+
+@app.route("/api/dialplan", methods=["GET", "POST"])
+def api_dialplan():
+    dev = req_device("router")
+    if request.method == "GET":
+        s = load_settings()
+        parsed = parsed_or_refresh(dev)
+        trunk_ports = [v["name"] for v in parsed["voice_ports"] if ":" in v["name"]]
+        managed = [p for p in parsed["dial_peers"] if 899 <= p["tag"] <= 999]
+        return jsonify({"plan": s.get("dial_plan", {
+                            "trunk_port": trunk_ports[0] if trunk_ports else "",
+                            "access_digit": "9",
+                            "unknown_to_trunk": True,
+                            "exclusions": []}),
+                        "trunk_ports": trunk_ports,
+                        "managed_peers": [{"tag": p["tag"],
+                                           "pattern": p["destination_pattern"],
+                                           "description": p["description"]}
+                                          for p in managed]})
+    body = request.json or {}
+    plan = body.get("plan", {})
+    parsed = parsed_or_refresh(dev)
+    cmds, warnings = dialplanmod.generate_dial_plan(parsed, plan)
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings})
+    results, errors = hub.session(dev).apply_config(cmds)
+    s = load_settings()
+    s["dial_plan"] = plan
+    save_settings(s)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+# ---------------- voice ports (router) ----------------
+
+@app.route("/api/voiceports")
+def api_voiceports():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    peers_by_port = {}
+    for p in parsed["dial_peers"]:
+        if p.get("port"):
+            peers_by_port.setdefault(p["port"], []).append(
+                {"tag": p["tag"], "pattern": p["destination_pattern"]})
+    ports = []
+    for v in parsed["voice_ports"]:
+        v = dict(v)
+        v["dial_peers"] = peers_by_port.get(v["name"], [])
+        ports.append(v)
+    return jsonify({"voice_ports": ports})
+
+
+# ---------------- IP phones (router + switch discovery) ----------------
+
+def _cme_server_ip(parsed):
+    g = parsed.get("voice_register_global") or {}
+    if g.get("source_address"):
+        return g["source_address"]
+    for i in parsed.get("interfaces", []):
+        if i["name"] == "GigabitEthernet0/1" and i.get("ip") \
+                and i["ip"]["address"] != "dhcp":
+            return i["ip"]["address"]
+    return "172.24.9.1"
+
+
+@app.route("/api/phones")
+def api_phones():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    dn_by_id = {d["id"]: d for d in parsed["voice_register_dns"]}
+    phones = []
+    for p in parsed["voice_register_pools"]:
+        dn = dn_by_id.get(p.get("dns", {}).get(1))
+        phones.append({
+            "protocol": "sip",
+            "pool_id": p["id"], "mac": p.get("mac"),
+            "number": dn.get("number") if dn else None,
+            "label": p.get("description") or (dn.get("name") if dn else None),
+            "vendor": phonesmod.vendor_for_mac(p["mac"])
+                      if p.get("mac") and not p["mac"].startswith("ip:") else "?",
+        })
+    edn_by_id = {d["id"]: d for d in parsed["ephone_dns"]}
+    for e in parsed["ephones"]:
+        m = re.search(r"1:(\d+)", e.get("buttons") or "")
+        dn = edn_by_id.get(int(m.group(1))) if m else None
+        phones.append({
+            "protocol": "sccp",
+            "pool_id": e["id"], "mac": e.get("mac"),
+            "number": dn.get("number") if dn else None,
+            "label": dn.get("name") if dn else None,
+            "vendor": "cisco-sccp",
+        })
+    return jsonify({
+        "global": parsed["voice_register_global"],
+        "telephony_service": parsed["telephony_service"] is not None,
+        "phones": phones,
+        "server_ip": _cme_server_ip(parsed),
+        "tftp_files": parsed["tftp_server_files"],
+    })
+
+
+@app.route("/api/phones/setup", methods=["POST"])
+def api_phones_setup():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    body = request.json or {}
+    src = body.get("source_ip") or _cme_server_ip(parsed)
+    cmds = phonesmod.generate_cme_setup(
+        src,
+        max_pool=int(body.get("max_pool", 42)),
+        max_dn=int(body.get("max_dn", 100)))
+    # telephony-service (SCCP) is opt-in: merely having it enabled makes
+    # SPA5xx phones auto-detect "CME" and flip into SPCP mode, which
+    # CME 7.1 cannot register (StationSPCPRegisterTokenReject).
+    if body.get("enable_sccp"):
+        cmds += phonesmod.generate_sccp_setup(src)
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/phones/apply", methods=["POST"])
+def api_phones_apply():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    body = request.json or {}
+    phone = body.get("phone", {})
+    if phone.get("protocol") == "sccp":
+        cmds = phonesmod.generate_sccp_phone(parsed, phone,
+                                             delete=body.get("delete", False))
+    else:
+        cmds = phonesmod.generate_sip_phone(parsed, phone,
+                                            delete=body.get("delete", False))
+    results, errors = hub.session(dev).apply_config(cmds, timeout=60)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/phones/discover")
+def api_phones_discover():
+    sw = request.values.get("device")
+    if not sw or hub.device_conf(sw).get("role") != "switch":
+        sw = hub.default_id("switch")
+    sess = hub.session(sw)
+    cdp = sess.run("show cdp neighbors detail", timeout=60)
+    poe = switchmod.parse_power_inline(sess.run("show power inline", timeout=60))
+    found = phonesmod.parse_cdp_phones(cdp)
+    for f in found:
+        short = f["switch_port"].replace("GigabitEthernet", "Gi") \
+                                .replace("TenGigabitEthernet", "Te")
+        p = poe.get(short) or poe.get(f["switch_port"]) or {}
+        f["poe_device"] = p.get("poe_device")
+        f["poe_power"] = p.get("poe_power")
+    # mark which are already provisioned
+    rparsed = parsed_or_refresh(hub.default_id("router"))
+    provisioned = {phonesmod.mac_flat(p["mac"])
+                   for p in rparsed["voice_register_pools"]
+                   if p.get("mac") and not p["mac"].startswith("ip:")}
+    for f in found:
+        f["provisioned"] = bool(f["mac"]) and \
+            phonesmod.mac_flat(f["mac"]) in provisioned
+    return jsonify({"phones": found})
+
+
+@app.route("/api/prov/<path:fname>")
+def api_prov_file(fname):
+    dev = hub.default_id("router")
+    parsed = parsed_or_refresh(dev)
+    files = phonesmod.provisioning_files(
+        parsed, _cme_server_ip(parsed),
+        load_settings().get("phones", {}).get("gmt_offset_sec", -18000),
+        _load_directory())
+    if fname not in files:
+        return api_error(f"no provisioning file {fname!r}", 404)
+    return Response(files[fname], mimetype="text/plain")
+
+
+@app.route("/api/phones/pushfiles", methods=["POST"])
+def api_phones_pushfiles():
+    """Have the router pull the generated files into flash over HTTP,
+    then serve them via its own TFTP server for the phones."""
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    sess = hub.session(dev)
+    files = phonesmod.provisioning_files(
+        parsed, _cme_server_ip(parsed),
+        load_settings().get("phones", {}).get("gmt_offset_sec", -18000),
+        _load_directory())
+
+    # the router reaches this app at the local IP of our session socket
+    app_ip = None
+    if sess.transport and hasattr(sess.transport, "local_ip"):
+        app_ip = sess.transport.local_ip()
+    app_ip = (request.json or {}).get("app_ip") or app_ip
+    if not app_ip:
+        return api_error("can't determine this app's IP as seen from the "
+                         "router — connect via telnet/ssh or pass app_ip", 400)
+    port = load_settings()["listen"]["port"]
+
+    pushed, errors = [], []
+    for fname in files:
+        out = sess.run(
+            f"copy http://{app_ip}:{port}/api/prov/{fname} "
+            f"flash:{fname}\n\n", timeout=60)
+        if re.search(r"[Ee]rror|% ", out) and "bytes copied" not in out:
+            errors.append({"file": fname, "output": out.strip()[-300:]})
+        else:
+            pushed.append(fname)
+    cmds = phonesmod.tftp_serve_commands(files, parsed["tftp_server_files"])
+    if cmds:
+        sess.apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "pushed": pushed, "errors": errors,
+                    "tftp_commands": cmds})
+
+
+@app.route("/api/phones/reboot", methods=["POST"])
+def api_phones_reboot():
+    """Power-cycle a phone by MAC: locate its switch port via CDP, bounce PoE."""
+    mac = (request.json or {}).get("mac", "")
+    flat = phonesmod.mac_flat(mac)
+    sw = hub.default_id("switch")
+    sess = hub.session(sw)
+    cdp = sess.run("show cdp neighbors detail", timeout=60)
+    port = next((f["switch_port"] for f in phonesmod.parse_cdp_phones(cdp)
+                 if f["mac"] and phonesmod.mac_flat(f["mac"]) == flat), None)
+    if not port:
+        # CDP entries age out on idle phones; the MAC table remembers longer
+        dotted = f"{flat[0:4]}.{flat[4:8]}.{flat[8:12]}"
+        mac_out = sess.run(f"show mac address-table | include {dotted}",
+                           timeout=30)
+        m = re.search(r"(Gi\S+|Te\S+|Fa\S+)\s*$", mac_out.strip().splitlines()[-1]
+                      if mac_out.strip() else "")
+        if m:
+            port = m.group(1)
+    if not port:
+        return api_error(f"couldn't find {mac} on the switch (CDP or MAC "
+                         "table) — is it plugged in and powered?", 404)
+    short = port.replace("GigabitEthernet", "Gi")
+    for state in ("never", "auto"):
+        cmds = switchmod.generate_port_commands(short, {"poe": state})
+        _, errors = sess.apply_config(cmds)
+        if errors:
+            return jsonify({"ok": False, "port": short, "errors": errors})
+    return jsonify({"ok": True, "port": short})
+
+
+DIRECTORY_PATH = os.path.join(DATA_DIR, "directory.json")
+_EXT_PREV = {}  # last dashboard state per extension (for sticky "failed")
+
+
+def _load_directory():
+    if os.path.exists(DIRECTORY_PATH):
+        with open(DIRECTORY_PATH) as f:
+            return json.load(f)
+    return []
+
+
+@app.route("/api/phones/directory", methods=["GET", "POST"])
+def api_phones_directory():
+    if request.method == "POST":
+        body = request.json or {}
+        entries = body.get("entries", [])
+        if not isinstance(entries, list):
+            return api_error("entries must be a list", 400)
+        clean = []
+        for e in entries:
+            num = str(e.get("number", "")).strip()
+            if re.match(r"^[0-9*#]{1,16}$", num):
+                clean.append({"number": num,
+                              "first": str(e.get("first", ""))[:60],
+                              "last": str(e.get("last", ""))[:60]})
+        with open(DIRECTORY_PATH, "w") as f:
+            json.dump(clean, f, indent=1)
+        return jsonify({"ok": True, "count": len(clean),
+                        "skipped": len(entries) - len(clean)})
+    return jsonify({"entries": _load_directory()})
+
+
+@app.route("/api/phones/status")
+def api_phones_status():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    sess = hub.session(dev)
+    vp = phonesmod.parse_voice_port_summary(
+        sess.run("show voice port summary", timeout=60))
+    calls = phonesmod.parse_active_calls_brief(
+        sess.run("show call active voice brief", timeout=60))
+    reg_raw = sess.run("show sip-ua status registrar", timeout=60)
+    regs = phonesmod.parse_sip_registrar(reg_raw)
+    call_states = phonesmod.parse_voice_call_summary(
+        sess.run("show voice call summary", timeout=60))
+    eph = {}
+    if parsed.get("ephones"):
+        eph = phonesmod.parse_ephone_status(
+            sess.run("show ephone", timeout=60))
+    grid = phonesmod.build_extension_grid(parsed, vp, calls, regs, eph,
+                                          call_states)
+    # sticky "failed": a handset still off-hook after its call ended, OR
+    # off-hook for 20s+ without ever reaching a call (reorder/howler), shows
+    # red until the caller hangs up. Reorder itself is too transient to poll.
+    now = time.time()
+    for x in grid:
+        prev_state, since = _EXT_PREV.get(x["number"], (None, now))
+        if x["kind"] == "analog" and x["state"] == "offhook":
+            if prev_state in ("connected", "failed"):
+                x["state"] = "failed"
+            elif prev_state == "offhook" and now - since > 20:
+                x["state"] = "failed"
+        keep_since = since if x["state"] == prev_state else now
+        _EXT_PREV[x["number"]] = (x["state"], keep_since)
+
+    # PRI timeslot picture
+    pri_slots = None
+    ctrl = next((c for c in parsed["controllers"] if c.get("pri_group")
+                 or c.get("channel_groups")), None)
+    if ctrl:
+        isdn = phonesmod.parse_isdn_service(
+            sess.run("show isdn service", timeout=30)) if ctrl.get("pri_group") else {}
+        busy = phonesmod.busy_channels_from_call_summary(call_states, ctrl["id"])
+        pri_slots = {"controller": ctrl["id"],
+                     "slots": phonesmod.pri_slot_map(ctrl, isdn, busy)}
+
+    # opportunistic sweep of recent history: feeds the dashboard ticker AND
+    # keeps the billing store current while anyone watches the dashboard
+    recent = []
+    try:
+        legs = cdrmod.parse_call_records(
+            sess.run("show call history voice last 10", timeout=60))
+        store.ingest(legs)
+        s = load_settings()
+        recent = store.calls(s["billing"]["rate_per_minute"],
+                             s["billing"].get("minimum_sec", 0))[:15]
+    except Exception:
+        pass
+
+    resp = {"extensions": grid, "pri": pri_slots, "recent": recent}
+    if request.values.get("debug"):
+        resp["_debug"] = {"reg_raw": reg_raw[:500], "regs": regs}
+    return jsonify(resp)
+
+
+@app.route("/api/voiceports/bulk", methods=["POST"])
+def api_voiceports_bulk():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    body = request.json or {}
+    cmds, notes = phonesmod.generate_bulk_numbers(
+        parsed, body.get("ports", []), body.get("start_number", ""),
+        body.get("label_prefix", ""))
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "notes": notes})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "notes": notes,
+                    "results": results, "errors": errors})
+
+
+# ---------------- TCL IVR ----------------
+
+MEDIA_DIR = os.path.join(BASE, "media")
+
+
+def _list_local_media():
+    out = []
+    for root, _dirs, files in os.walk(MEDIA_DIR):
+        for f in sorted(files):
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, MEDIA_DIR).replace(os.sep, "/")
+            out.append({"name": rel, "size": os.path.getsize(full),
+                        "flash_path": ivrmod.flash_path_for(rel)})
+    return out
+
+
+@app.route("/api/media/<path:fname>")
+def api_media_file(fname):
+    return send_from_directory(MEDIA_DIR, fname)
+
+
+@app.route("/api/ivr")
+def api_ivr():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    sess = hub.session(dev)
+    flash = ivrmod.parse_flash_listing(
+        sess.run("dir /recursive flash:", timeout=60))
+    free = None
+    m = re.search(r"\((\d+) bytes free\)",
+                  sess.run("dir flash: | include free", timeout=60) or "")
+    if m:
+        free = int(m.group(1))
+    local = _list_local_media()
+    for f in local:
+        f["on_flash"] = f["flash_path"] in flash \
+            and flash[f["flash_path"]] == f["size"]
+    return jsonify({
+        "apps": ivrmod.parse_applications(parsed["raw"]),
+        "numbers": ivrmod.ivr_peers(parsed),
+        "media": local,
+        "flash_free": free,
+    })
+
+
+@app.route("/api/ivr/push", methods=["POST"])
+def api_ivr_push():
+    dev = req_device("router")
+    sess = hub.session(dev)
+    files = (request.json or {}).get("files", [])
+    if not files:
+        return api_error("no files selected", 400)
+    local = {f["name"]: f for f in _list_local_media()}
+    app_ip = sess.transport.local_ip() if hasattr(sess.transport, "local_ip") \
+        else None
+    if not app_ip:
+        return api_error("connect to the router via telnet/ssh so it can "
+                         "reach this app over the network", 400)
+    port = load_settings()["listen"]["port"]
+
+    # make sure flash:media/en exists if any en/ files are coming
+    if any(f.startswith("en/") for f in files):
+        for d in ("media", "media/en"):
+            out = sess.run(f"mkdir flash:{d}", timeout=30)
+            # "%Error ... File exists" is fine
+    pushed, errors = [], []
+    for name in files:
+        if name not in local:
+            errors.append({"file": name, "output": "not in media folder"})
+            continue
+        flash_path = local[name]["flash_path"]
+        url = f"http://{app_ip}:{port}/api/media/{name}"
+        out = sess.run(f"copy {url} flash:{flash_path}", timeout=300)
+        if "bytes copied" in out or "OK" in out:
+            pushed.append(flash_path)
+        else:
+            errors.append({"file": name, "output": out.strip()[-300:]})
+    return jsonify({"ok": not errors, "pushed": pushed, "errors": errors})
+
+
+@app.route("/api/ivr/upload", methods=["POST"])
+def api_ivr_upload():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return api_error("no file uploaded", 400)
+    name = re.sub(r"[^\w.-]", "_", os.path.basename(f.filename))
+    base, ext = os.path.splitext(name)
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    if ext.lower() in (".au", ".tcl"):
+        f.save(os.path.join(MEDIA_DIR, name))
+        return jsonify({"ok": True, "name": name, "converted": False})
+    # anything else: convert to 8kHz mono u-law Sun AU via ffmpeg
+    tmp = os.path.join(DATA_DIR, "upload" + ext)
+    f.save(tmp)
+    dst = os.path.join(MEDIA_DIR, base + ".au")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", tmp, "-ar", "8000", "-ac", "1",
+             "-acodec", "pcm_mulaw", "-f", "au", dst],
+            check=True, capture_output=True, timeout=120)
+    except subprocess.CalledProcessError as e:
+        return api_error("ffmpeg conversion failed: "
+                         + e.stderr.decode()[-300:], 400)
+    finally:
+        os.unlink(tmp)
+    return jsonify({"ok": True, "name": base + ".au", "converted": True,
+                    "size": os.path.getsize(dst)})
+
+
+@app.route("/api/ivr/app", methods=["POST"])
+def api_ivr_app():
+    dev = req_device("router")
+    body = request.json or {}
+    cmds = ivrmod.generate_app_commands(body.get("app", {}),
+                                        delete=body.get("delete", False))
+    if body.get("preview"):
+        return jsonify({"commands": cmds})
+    results, errors = hub.session(dev).apply_config(cmds)
+    # param warnings ("has not been registered under ... namespace") are benign
+    errors = [e for e in errors if "has not been registered" not in e["output"]]
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/ivr/number", methods=["POST"])
+def api_ivr_number():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    body = request.json or {}
+    cmds = ivrmod.generate_number_commands(parsed, body.get("number"),
+                                           body.get("service"),
+                                           delete=body.get("delete", False))
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/ivr/reload", methods=["POST"])
+def api_ivr_reload():
+    dev = req_device("router")
+    body = request.json or {}
+    sess = hub.session(dev)
+    outputs = {}
+    if body.get("app"):
+        if not ivrmod.NAME_RE.match(body["app"]):
+            return api_error("bad app name", 400)
+        outputs["app"] = sess.run(
+            f"call application voice load {body['app']}", timeout=60)
+    if body.get("file"):
+        fp = body["file"]
+        if not re.match(r"^[\w./-]+$", fp):
+            return api_error("bad file path", 400)
+        if not fp.startswith("flash:"):
+            fp = "flash:/" + fp.lstrip("/")
+        outputs["file"] = sess.run(f"audio-prompt load {fp}", timeout=60)
+    return jsonify({"ok": True, "outputs": outputs})
+
+
+# ---------------- security ----------------
+
+@app.route("/api/security")
+def api_security():
+    dev = req_device()
+    parsed = parsed_or_refresh(dev)
+    s = load_settings()
+    return jsonify({"device": dev, "audit": secmod.audit(parsed),
+                    "webapp": {"https": s.get("https", {}).get("enabled", False),
+                               "ui_password_set": bool(s.get("ui_password"))}})
+
+
+@app.route("/api/security/apply", methods=["POST"])
+def api_security_apply():
+    dev = req_device()
+    body = request.json or {}
+    section = body.get("section")
+    if section == "passwords":
+        cmds = secmod.generate_password_commands(body.get("what", {}))
+    elif section == "ssh":
+        parsed = parsed_or_refresh(dev)
+        aud = secmod.audit(parsed)
+        cmds = secmod.generate_ssh_commands(
+            body.get("domain") or aud.get("domain_name"),
+            modulus=body.get("modulus", 2048),
+            transport=body.get("transport", "ssh telnet"),
+            need_domain=not aud.get("domain_name") or bool(body.get("domain")))
+    elif section == "acl":
+        if body.get("remove"):
+            cmds = secmod.generate_acl_remove()
+        else:
+            cmds = secmod.generate_acl_commands(body.get("subnets", []))
+    elif section == "harden":
+        cmds = secmod.generate_harden_commands(body.get("opts", {}))
+    else:
+        return api_error(f"unknown section {section!r}", 400)
+    if body.get("preview"):
+        return jsonify({"commands": cmds})
+    # key generation is slow on a 2851
+    results, errors = hub.session(dev).apply_config(cmds, timeout=180)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/security/webapp", methods=["POST"])
+def api_security_webapp():
+    body = request.json or {}
+    s = load_settings()
+    changed = []
+    if "https" in body:
+        s.setdefault("https", {})["enabled"] = bool(body["https"])
+        changed.append("https (restart the app to take effect)")
+    if "ui_password" in body:
+        s["ui_password"] = body["ui_password"] or ""
+        changed.append("ui password" if body["ui_password"] else
+                       "ui password removed")
+    save_settings(s)
+    return jsonify({"ok": True, "changed": changed})
+
+
+@app.route("/api/voiceports/plar", methods=["POST"])
+def api_voiceports_plar():
+    dev = req_device("router")
+    body = request.json or {}
+    cmds = generate_plar_commands(body.get("port", ""),
+                                  number=body.get("number"),
+                                  opx=bool(body.get("opx")),
+                                  clear=bool(body.get("clear")))
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+# ---------------- CDR / billing (router) ----------------
+
+@app.route("/api/cdr")
+def api_cdr():
+    s = load_settings()
+    calls = store.calls(rate_per_minute=s["billing"]["rate_per_minute"],
+                        minimum_sec=s["billing"].get("minimum_sec", 0))
+    total = round(sum(c["charge"] for c in calls), 2)
+    return jsonify({"calls": calls, "total_charge": total,
+                    "rate_per_minute": s["billing"]["rate_per_minute"],
+                    "company": s["billing"].get("company", "N9TAX TELEPHONE COMPANY"),
+                    "title": s["billing"].get("title", "STATEMENT OF CHARGES"),
+                    "autopoll": s["cdr_autopoll"]})
+
+
+def poll_cdr_once():
+    dev = hub.default_id("router")
+    hist = hub.session(dev).run("show call history voice", timeout=120)
+    legs = cdrmod.parse_call_records(hist)
+    return store.ingest(legs)
+
+
+@app.route("/api/cdr/poll", methods=["POST"])
+def api_cdr_poll():
+    added = poll_cdr_once()
+    return jsonify({"ok": True, "new_legs": added})
+
+
+@app.route("/api/cdr/active")
+def api_cdr_active():
+    dev = req_device("router")
+    out = hub.session(dev).run("show call active voice brief", timeout=60)
+    return jsonify({"output": out})
+
+
+@app.route("/api/cdr/clear", methods=["POST"])
+def api_cdr_clear():
+    store.clear()
+    return jsonify({"ok": True})
+
+
+def _expand_numbers(spec):
+    """'3231, 3200-3205' -> ['3231','3200',...,'3205'] (cap 500)."""
+    out = []
+    for part in str(spec or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        m = re.match(r"^(\d+)-(\d+)$", part)
+        if m and len(m.group(1)) == len(m.group(2)):
+            a, b = int(m.group(1)), int(m.group(2))
+            width = len(m.group(1))
+            for n in range(min(a, b), max(a, b) + 1):
+                out.append(str(n).zfill(width))
+                if len(out) > 500:
+                    raise ValidationError("range too large (max 500 numbers)")
+        elif re.match(r"^[\d*#]+$", part):
+            out.append(part)
+        else:
+            raise ValidationError(f"can't parse {part!r} — use 3231 or 3200-3299")
+    return out
+
+
+@app.route("/api/cdr/bill")
+def api_cdr_bill():
+    s = load_settings()
+    numbers = _expand_numbers(request.values.get("numbers", ""))
+    if not numbers:
+        return api_error("give ?numbers=3231 or a range like 3200-3299", 400)
+    # recipient names from the phone directory (owner — service)
+    names = {}
+    for e in _load_directory():
+        disp = " — ".join(x for x in (e.get("last"), e.get("first")) if x)
+        if disp:
+            names.setdefault(e["number"], disp)
+    text = store.bills_text(
+        numbers,
+        rate_per_minute=s["billing"]["rate_per_minute"],
+        minimum_sec=s["billing"].get("minimum_sec", 0),
+        company=s["billing"].get("company", "N9TAX TELEPHONE COMPANY"),
+        title=s["billing"].get("title", "STATEMENT OF CHARGES"),
+        names=names,
+        include_unanswered=request.values.get("unanswered") == "1")
+    return Response(text, mimetype="text/plain; charset=utf-8")
+
+
+@app.route("/api/cdr/export.csv")
+def api_cdr_export():
+    s = load_settings()
+    csv_text = store.export_csv(rate_per_minute=s["billing"]["rate_per_minute"])
+    return Response(csv_text, mimetype="text/csv",
+                    headers={"Content-Disposition":
+                             "attachment; filename=call-billing.csv"})
+
+
+# ---------------- settings ----------------
+
+@app.route("/api/settings", methods=["GET", "POST"])
+def api_settings():
+    if request.method == "POST":
+        s = load_settings()
+        body = request.json or {}
+        for k, v in body.items():
+            if k == "devices":
+                if (not isinstance(v, list) or not v
+                        or not all(d.get("id") for d in v)):
+                    return api_error("devices must be a non-empty list with ids", 400)
+                ids = [d["id"] for d in v]
+                if len(ids) != len(set(ids)):
+                    return api_error("duplicate device ids", 400)
+                # drop live sessions for removed/changed devices
+                for old in list(hub.sessions):
+                    if old not in ids:
+                        hub.drop_session(old)
+                s["devices"] = v
+            elif k in DEFAULT_SETTINGS:
+                if isinstance(v, dict) and isinstance(s.get(k), dict):
+                    s[k].update(v)
+                else:
+                    s[k] = v
+        save_settings(s)
+        _autopoll.configure(s)
+        return jsonify({"ok": True, "settings": s})
+    return jsonify(load_settings())
+
+
+# ---------------- CDR autopoller ----------------
+
+class AutoPoller:
+    def __init__(self):
+        self.enabled = False
+        self.interval = 60
+        self._wake = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def configure(self, settings):
+        ap = settings.get("cdr_autopoll", {})
+        self.enabled = bool(ap.get("enabled"))
+        self.interval = max(15, int(ap.get("interval_sec", 60)))
+        self._wake.set()
+
+    def _loop(self):
+        while True:
+            self._wake.wait(self.interval if self.enabled else 5)
+            self._wake.clear()
+            if not self.enabled:
+                continue
+            try:
+                poll_cdr_once()
+            except Exception as e:
+                print(f"[autopoll] {e}")
+
+
+_autopoll = AutoPoller()
+_autopoll.configure(load_settings())
+
+
+def _ssl_context(s):
+    if not s.get("https", {}).get("enabled"):
+        return None
+    cert = os.path.join(DATA_DIR, "webapp-cert.pem")
+    key = os.path.join(DATA_DIR, "webapp-key.pem")
+    if not (os.path.exists(cert) and os.path.exists(key)):
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", key, "-out", cert, "-days", "3650",
+             "-subj", "/CN=cisco-network-manager"],
+            check=True, capture_output=True)
+        print("generated self-signed certificate in data/")
+    return (cert, key)
+
+
+if __name__ == "__main__":
+    s = load_settings()
+    host = s["listen"]["host"]
+    port = int(s["listen"]["port"])
+    ctx = _ssl_context(s)
+    scheme = "https" if ctx else "http"
+    print(f"Cisco Network Manager listening on {scheme}://{host}:{port}")
+    try:
+        rid = hub.default_id("router")
+        hub.session(rid).connect()
+        print(f"Router connected: {hub.session(rid).describe()}")
+    except Exception as e:
+        print(f"Router not connected yet: {e}")
+    app.run(host=host, port=port, threaded=True, ssl_context=ctx)

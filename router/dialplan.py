@@ -1,0 +1,237 @@
+"""Dial-plan builder: trunk in/out rules, outside-line access digit,
+unknown-extension forwarding, and excluded number ranges.
+
+The app owns dial peers tagged 900-999:
+  900        access-digit outside line (e.g. "9T" -> trunk)
+  901        unknown 4-digit extensions -> trunk (preference 5, so real
+             local extensions always win)
+  950-999    blocked ranges (huntstop, no port -> call fails)
+Everything else (per-port extension peers, the inbound trunk peer) is
+left alone, except that the inbound trunk peer loses any wildcard
+destination-pattern it had (tag OUT_UNKNOWN takes that job over).
+"""
+import re
+
+from .generate import ValidationError
+
+TAG_OUTSIDE = 900
+TAG_UNKNOWN = 901
+TAG_BLOCK_BASE = 950
+TAG_BLOCK_MAX = 999
+
+
+def _merge_full_blocks(patterns):
+    """Collapse pre0..., pre1..., pre2... runs into pre[0-2]..."""
+    out = []
+    i = 0
+    while i < len(patterns):
+        m = re.match(r"^(.*?)(\d)(\.*)$", patterns[i])
+        if not m:
+            out.append(patterns[i])
+            i += 1
+            continue
+        pre, d, dots = m.group(1), int(m.group(2)), m.group(3)
+        j = i
+        while j + 1 < len(patterns):
+            m2 = re.match(r"^(.*?)(\d)(\.*)$", patterns[j + 1])
+            if m2 and m2.group(1) == pre and m2.group(3) == dots \
+                    and int(m2.group(2)) == int(re.match(
+                        r"^(.*?)(\d)(\.*)$", patterns[j]).group(2)) + 1:
+                j += 1
+            else:
+                break
+        if j > i:
+            lastd = int(re.match(r"^(.*?)(\d)(\.*)$", patterns[j]).group(2))
+            out.append(f"{pre}[{d}-{lastd}]{dots}")
+            i = j + 1
+        else:
+            out.append(patterns[i])
+            i += 1
+    return out
+
+
+def range_to_patterns(a, b):
+    """Numeric range (same digit count) -> minimal IOS wildcard patterns."""
+    a, b = str(a), str(b)
+    if not (a.isdigit() and b.isdigit()):
+        raise ValidationError(f"range {a}-{b} must be numeric")
+    if len(a) != len(b):
+        raise ValidationError(
+            f"range ends must have the same number of digits ({a}-{b})")
+    if int(a) > int(b):
+        a, b = b, a
+
+    def helper(lo, hi):
+        if lo == hi:
+            return [lo]
+        i = 0
+        while lo[i] == hi[i]:
+            i += 1
+        pre, l, h = lo[:i], lo[i:], hi[i:]
+        rest = len(l) - 1
+        if all(c == "0" for c in l[1:]) and all(c == "9" for c in h[1:]):
+            if l[0] == "0" and h[0] == "9":
+                return [pre + "." * (rest + 1)]
+            if l[0] == h[0]:
+                return [pre + l[0] + "." * rest]
+            return [pre + f"[{l[0]}-{h[0]}]" + "." * rest]
+        pats = []
+        top_of_lo = pre + l[0] + "9" * rest
+        if lo == pre + l[0] + "0" * rest:
+            pats.append(pre + l[0] + "." * rest)
+        else:
+            pats += helper(lo, top_of_lo)
+        mid = [pre + str(d) + "." * rest
+               for d in range(int(l[0]) + 1, int(h[0]))]
+        pats += mid
+        bottom_of_hi = pre + h[0] + "0" * rest
+        if hi == pre + h[0] + "9" * rest:
+            pats.append(pre + h[0] + "." * rest)
+        else:
+            pats += helper(bottom_of_hi, hi)
+        return pats
+
+    return _merge_full_blocks(helper(a, b))
+
+
+def parse_exclusions(entries):
+    """'1900-1999, 976' -> list of IOS patterns."""
+    patterns = []
+    for e in entries:
+        e = str(e).strip()
+        if not e:
+            continue
+        if "-" in e:
+            a, b = (x.strip() for x in e.split("-", 1))
+            patterns += range_to_patterns(a, b)
+        elif e.isdigit():
+            # bare prefix: block anything starting with it
+            patterns.append(e + "T")
+        else:
+            raise ValidationError(f"can't parse exclusion {e!r} — use "
+                                  "'1900-1999' or a prefix like '976'")
+    return patterns
+
+
+def generate_dial_plan(parsed, plan):
+    """plan: {trunk_port, access_digit?, unknown_to_trunk?, exclusions?: []}
+    Returns (commands, warnings)."""
+    warnings = []
+    trunk = (plan.get("trunk_port") or "").strip()
+    if not re.match(r"^[\d/:.]+$", trunk):
+        raise ValidationError(f"bad trunk port {trunk!r}")
+    access = (plan.get("access_digit") or "").strip()
+    if access and not re.match(r"^[0-9*#]{1,4}$", access):
+        raise ValidationError("access digit must be 1-4 of 0-9*#")
+    excl_patterns = parse_exclusions(plan.get("exclusions") or [])
+
+    cmds = []
+
+    # 1) wipe the app-owned tag range, then rebuild
+    existing = {p["tag"] for p in parsed.get("dial_peers", [])}
+    for tag in sorted(existing):
+        if TAG_OUTSIDE <= tag <= TAG_BLOCK_MAX:
+            cmds.append(f"no dial-peer voice {tag}")
+
+    # 2) inbound trunk peer: find peers bound to the trunk port that carry a
+    #    wildcard destination-pattern and strip it (tag 901 takes over).
+    inbound = None
+    for p in parsed.get("dial_peers", []):
+        if not (p.get("kind") == "pots" and p.get("incoming_called_number")):
+            continue
+        if p.get("port") == trunk:
+            inbound = p
+            if p.get("destination_pattern") and "." in p["destination_pattern"]:
+                cmds += [f"dial-peer voice {p['tag']} pots",
+                         " no destination-pattern", "exit"]
+                warnings.append(
+                    f"removed wildcard destination-pattern "
+                    f"'{p['destination_pattern']}' from inbound trunk peer "
+                    f"{p['tag']} — it was stealing calls meant for local "
+                    "extensions; peer 901 handles unknown extensions now")
+        elif not p.get("port") and p.get("destination_pattern") \
+                and set(p["destination_pattern"]) <= set(".T"):
+            # stale trunk peer that lost its port (e.g. after a pri-group
+            # change): a port-less wildcard peer black-holes local calls
+            if not TAG_OUTSIDE <= p["tag"] <= TAG_BLOCK_MAX and p["tag"] != 899:
+                cmds.append(f"no dial-peer voice {p['tag']}")
+                warnings.append(
+                    f"deleted stale port-less wildcard dial peer {p['tag']} "
+                    f"('{p['destination_pattern']}') — it was black-holing "
+                    "calls to local extensions")
+    if inbound is None:
+        cmds += [f"dial-peer voice 899 pots",
+                 " description inbound from trunk (dial plan)",
+                 " incoming called-number .",
+                 " direct-inward-dial",
+                 f" port {trunk}",
+                 " forward-digits all",
+                 "exit"]
+        warnings.append("no inbound trunk peer existed — created peer 899")
+
+    # 3) blocked ranges first (they need huntstop so nothing falls through)
+    tag = TAG_BLOCK_BASE
+    for pat in excl_patterns:
+        for full in ([access + pat] if access else []) + [pat]:
+            if tag > TAG_BLOCK_MAX:
+                raise ValidationError("too many exclusion patterns (max ~50)")
+            cmds += [f"dial-peer voice {tag} pots",
+                     f" description BLOCKED range (dial plan)",
+                     f" destination-pattern {full}",
+                     " huntstop",
+                     "exit"]
+            tag += 1
+
+    # 4) outside line via access digit. Fixed-length patterns for the two
+    #    standard NANP shapes route instantly on the last digit; the T
+    #    pattern stays as catch-all for other lengths (with interdigit wait).
+    if access:
+        cmds += [f"dial-peer voice {TAG_OUTSIDE} pots",
+                 f" description outside line: dial {access} + number (dial plan)",
+                 f" destination-pattern {access}T",
+                 f" port {trunk}",
+                 "exit",
+                 f"dial-peer voice {TAG_OUTSIDE + 2} pots",
+                 f" description outside line {access}+10 digits, no wait (dial plan)",
+                 f" destination-pattern {access}..........",
+                 f" port {trunk}",
+                 "exit",
+                 f"dial-peer voice {TAG_OUTSIDE + 3} pots",
+                 f" description outside line {access}+1+10 digits, no wait (dial plan)",
+                 f" destination-pattern {access}1..........",
+                 f" port {trunk}",
+                 "exit"]
+        # the explicit access digit is stripped automatically by IOS,
+        # so the trunk sees just the dialed number
+
+    # 5) unknown 4-digit extensions -> trunk, at low preference so any
+    #    locally-defined extension (analog or SIP) always wins.
+    #    The first digit must EXCLUDE the access digit: otherwise "....."
+    #    completes at 4 digits and swallows outside-line dialing mid-number.
+    if plan.get("unknown_to_trunk", True):
+        first = "."
+        if len(access) == 1 and access.isdigit():
+            rest = [d for d in "0123456789" if d != access]
+            # compress into ranges for a tidy class like [0-68-9]
+            parts, i = [], 0
+            while i < len(rest):
+                j = i
+                while j + 1 < len(rest) and int(rest[j + 1]) == int(rest[j]) + 1:
+                    j += 1
+                parts.append(rest[i] if i == j else f"{rest[i]}-{rest[j]}")
+                i = j + 1
+            first = "[" + "".join(parts) + "]"
+        elif access:
+            warnings.append(
+                f"access code {access!r} is multi-digit/symbolic — the unknown-"
+                "extension wildcard cannot exclude it; extensions starting with "
+                f"'{access[0]}' may conflict with outside dialing")
+        cmds += [f"dial-peer voice {TAG_UNKNOWN} pots",
+                 " description unknown 4-digit extensions -> trunk (dial plan)",
+                 f" destination-pattern {first}...",
+                 " preference 5",
+                 f" port {trunk}",
+                 " forward-digits all",
+                 "exit"]
+
+    return cmds, warnings

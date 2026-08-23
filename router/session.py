@@ -1,0 +1,287 @@
+"""RouterSession: a thread-safe IOS exec session over a serial or telnet transport.
+
+Handles login, enable mode, prompt synchronisation, paging, and running
+exec/config commands. All access is serialised through a lock so Flask's
+threaded request handlers can't interleave bytes on the wire.
+"""
+import re
+import threading
+import time
+
+from .transport import SerialTransport, TelnetTransport, SSHTransport
+
+# Matches the tail of the buffer when the router is sitting at a prompt.
+PROMPT_RE = re.compile(r"([\w.\-]+)(\((?:config[^)]*|[\w-]+)\))?([#>])\s*$")
+MORE_RE = re.compile(r"--\s?[Mm]ore\s?--\s*$")
+# [confirm], [yes/no]:, and filename prompts like "Create directory filename [media]?"
+CONFIRM_RE = re.compile(r"\[confirm\]\s*$|\[yes/no\]:\s*$|\]\?\s*$")
+# Async console log lines (e.g. "*Aug 22 17:41:38.959: %LINEPROTO-5-UPDOWN: ...")
+# can land AFTER the prompt; ignore them when deciding whether we're at one.
+LOG_LINE_RE = re.compile(r"^\s*(\*|\.|%[A-Z0-9_]+-\d+-)")
+# IOS syslog messages look like %FACILITY-SEV-MNEMONIC: — real CLI errors don't.
+SYSLOG_RE = re.compile(r"^%[A-Z0-9_]+-\d+-[A-Z0-9_]+:")
+# Informational %-messages that do not indicate a failed command.
+BENIGN_RE = re.compile(
+    r"^% ?(Not all config may be removed"
+    r"|.*[Ii]nterface.* set to default"
+    r"|.*will be removed"
+    r"|The key modulus size is"
+    r"|Generating \d+ bit RSA keys)")
+
+
+class RouterError(Exception):
+    pass
+
+
+class RouterSession:
+    def __init__(self, settings_getter):
+        """settings_getter: callable returning the current settings dict."""
+        self._get_settings = settings_getter
+        self.lock = threading.RLock()
+        self.transport = None
+        self.hostname = None
+        self.last_error = None
+        self._prompt_re = None  # hostname-anchored prompt, set after sync
+
+    # ---------- connection ----------
+
+    @property
+    def connected(self):
+        return self.transport is not None
+
+    def describe(self):
+        return self.transport.describe() if self.transport else "disconnected"
+
+    def connect(self, kind=None):
+        with self.lock:
+            self.disconnect()
+            cfg = self._get_settings()
+            kind = kind or cfg.get("transport", "serial")
+            try:
+                if kind == "telnet":
+                    t = cfg.get("telnet", {})
+                    self.transport = TelnetTransport(
+                        t.get("host", "172.24.9.1"), int(t.get("port", 23)))
+                elif kind == "ssh":
+                    t = cfg.get("ssh") or {}
+                    host = t.get("host") or cfg.get("telnet", {}).get(
+                        "host", "172.24.9.1")
+                    self.transport = SSHTransport(
+                        host, int(t.get("port", 22)),
+                        username=cfg.get("login_username") or "admin",
+                        password=cfg.get("login_password", ""))
+                else:
+                    s = cfg.get("serial", {})
+                    self.transport = SerialTransport(
+                        s.get("port", "/dev/ttyS0"), int(s.get("baud", 9600)))
+                self._sync()
+            except Exception as e:
+                self.disconnect()
+                self.last_error = str(e)
+                raise RouterError(f"connect failed: {e}") from e
+            self.last_error = None
+            return self.describe()
+
+    def disconnect(self):
+        with self.lock:
+            if self.transport:
+                self.transport.close()
+                self.transport = None
+
+    def ensure_connected(self):
+        with self.lock:
+            if not self.transport:
+                self.connect()
+
+    # ---------- low level I/O ----------
+
+    def _write(self, data: bytes):
+        self.transport.write(data)
+
+    def _read_until(self, done, timeout):
+        """Read until done(text) returns truthy or timeout. Handles --More--."""
+        buf = bytearray()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            chunk = self.transport.read_available()
+            if chunk:
+                buf += chunk
+                tail = buf[-160:].decode("ascii", "replace")
+                if MORE_RE.search(tail):
+                    self._write(b" ")
+                    continue
+                if CONFIRM_RE.search(tail):
+                    # answer destructive-command confirmations affirmatively;
+                    # plain \r confirms [confirm], "yes" answers [yes/no]
+                    self._write(b"yes\r" if "[yes/no]" in tail else b"\r")
+                    buf += b" (confirmed) "
+                    continue
+                text = buf.decode("ascii", "replace")
+                if done(text):
+                    return text
+            else:
+                time.sleep(0.03)
+        raise RouterError(
+            "timeout waiting for router prompt; last output:\n"
+            + buf[-400:].decode("ascii", "replace"))
+
+    def _find_prompt(self, text, generic=False):
+        """Find the prompt at the effective tail of `text`, skipping any
+        async syslog lines the console printed after it. Returns
+        (text_up_to_prompt, match) or (None, None).
+
+        Once the hostname is known, only hostname-anchored prompts count —
+        command output like "R<ip>:<udp>" would otherwise fake a prompt and
+        desynchronise the whole exchange."""
+        lines = text.split("\n")
+        i = len(lines) - 1
+        while i >= 0:
+            s = lines[i].strip("\r ")
+            if s == "" or LOG_LINE_RE.match(s):
+                i -= 1
+                continue
+            break
+        if i < 0:
+            return None, None
+        head = "\n".join(lines[:i + 1])
+        pattern = PROMPT_RE if (generic or not self._prompt_re) else self._prompt_re
+        m = pattern.search(head, max(0, len(head) - 160))
+        if not m:
+            return None, None
+        return head, m
+
+    def _set_hostname(self, name):
+        if name and name != self.hostname or self._prompt_re is None:
+            self.hostname = name
+            # same group layout as PROMPT_RE: (hostname)(mode)?(symbol)
+            self._prompt_re = re.compile(
+                "(" + re.escape(name) + r")(\((?:config[^)]*|[\w-]+)\))?([#>])\s*$")
+
+    def _wait_prompt(self, timeout):
+        text = self._read_until(lambda t: self._find_prompt(t)[1], timeout)
+        head, m = self._find_prompt(text)
+        if self._prompt_re is None:
+            self._set_hostname(m.group(1))
+        return head, m
+
+    # ---------- session management ----------
+
+    def _sync(self):
+        """Get the far end to a privileged-exec prompt, whatever state it's in."""
+        cfg = self._get_settings()
+        enable_pw = cfg.get("enable_password", "")
+        login_pw = cfg.get("login_password", enable_pw)
+
+        # The device (and so its hostname/prompt) may have changed.
+        self._prompt_re = None
+
+        # Drain anything stale, then poke the line.
+        for _ in range(20):
+            if not self.transport.read_available():
+                break
+        self._write(b"\r")
+
+        sent_enable = False
+        for _attempt in range(8):
+            text = self._read_until(
+                lambda t: self._find_prompt(t)[1]
+                or re.search(r"[UuPp](sername|assword):\s*$", t[-80:]),
+                timeout=10)
+            tail = text[-160:]
+            if re.search(r"[Uu]sername:\s*$", tail):
+                self._write(cfg.get("login_username", "").encode() + b"\r")
+                continue
+            if re.search(r"[Pp]assword:\s*$", tail):
+                pw = enable_pw if sent_enable else login_pw
+                self._write(pw.encode() + b"\r")
+                continue
+            _head, m = self._find_prompt(text)
+            if m:
+                mode, sym = m.group(2), m.group(3)
+                if mode:  # stuck in config mode from a previous session
+                    self._write(b"end\r")
+                    continue
+                if sym == ">":
+                    sent_enable = True
+                    self._write(b"enable\r")
+                    continue
+                # privileged exec — disable paging and we're done
+                self._exec_raw("terminal length 0", timeout=10)
+                return
+        raise RouterError("could not reach privileged exec mode")
+
+    def _exec_raw(self, command, timeout=30):
+        """Send one exec command, return output with echo+prompt stripped."""
+        # Drain any noise (console logging messages etc.) before sending.
+        self.transport.read_available()
+        self._write(command.encode() + b"\r")
+        text, m = self._wait_prompt(timeout)
+        text = text[:m.start()].rstrip()
+        # Strip the echoed command (first line).
+        lines = text.split("\n")
+        if lines and command.strip() in lines[0]:
+            lines = lines[1:]
+        return "\n".join(lines).strip("\r\n")
+
+    # ---------- public API ----------
+
+    def run(self, command, timeout=30):
+        """Run one exec-mode command with automatic reconnect on failure."""
+        with self.lock:
+            self.ensure_connected()
+            try:
+                return self._exec_raw(command, timeout)
+            except (RouterError, ConnectionError, OSError):
+                # One retry after a full resync (line noise, dropped telnet...)
+                self.connect()
+                return self._exec_raw(command, timeout)
+
+    def run_many(self, commands, timeout=30):
+        with self.lock:
+            return {c: self.run(c, timeout) for c in commands}
+
+    def apply_config(self, lines, timeout=20):
+        """Enter config mode, apply lines, return per-line output and errors."""
+        results, errors = [], []
+        with self.lock:
+            self.ensure_connected()
+            try:
+                self._exec_raw("configure terminal", timeout=10)
+            except RouterError:
+                self.connect()
+                self._exec_raw("configure terminal", timeout=10)
+            try:
+                for line in lines:
+                    line = line.strip()
+                    if not line or line.startswith("!"):
+                        continue
+                    out = self._exec_raw(line, timeout=timeout)
+                    results.append({"command": line, "output": out})
+                    if any(l.strip().startswith("%")
+                           and not SYSLOG_RE.match(l.strip())
+                           and not BENIGN_RE.match(l.strip())
+                           for l in out.splitlines()):
+                        errors.append({"command": line, "output": out})
+            finally:
+                try:
+                    self._exec_raw("end", timeout=10)
+                except RouterError:
+                    pass
+        return results, errors
+
+    def save_config(self):
+        with self.lock:
+            self.ensure_connected()
+            self.transport.read_available()
+            self._write(b"write memory\r")
+            text = self._read_until(
+                lambda t: re.search(r"\[OK\]|\[confirm\]|#\s*$", t[-120:]),
+                timeout=60)
+            if "[confirm]" in text[-120:]:
+                self._write(b"\r")
+                text += self._read_until(
+                    lambda t: PROMPT_RE.search(t[-120:]), timeout=60)
+            # settle back to a clean prompt
+            self._write(b"\r")
+            self._wait_prompt(15)
+            return "[OK]" in text

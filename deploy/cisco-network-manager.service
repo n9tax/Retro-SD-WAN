@@ -1,0 +1,16 @@
+[Unit]
+Description=Cisco Network Manager (retro telephony web GUI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# adjust user & path to your install
+User=pi
+WorkingDirectory=/home/pi/Cisco-Network-Manager
+ExecStart=/home/pi/Cisco-Network-Manager/.venv/bin/python app.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

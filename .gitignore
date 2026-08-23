@@ -1,0 +1,15 @@
+# local runtime state — never commit
+.venv/
+__pycache__/
+*.pyc
+nohup.out
+
+# contains device passwords and UI credentials — use config.example.json
+config.json
+
+# runtime data: call records DB, TLS certs, show directory
+data/
+
+# audio prompts (large, and some clips are copyrighted) — TCL scripts stay
+media/*.au
+media/en/*.au

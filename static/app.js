@@ -1,0 +1,1682 @@
+"use strict";
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => [...document.querySelectorAll(s)];
+
+// ---------- helpers ----------
+function toast(msg, isErr = false) {
+  const d = document.createElement("div");
+  d.className = "toast-msg" + (isErr ? " err" : "");
+  d.textContent = msg;
+  $("#toast").appendChild(d);
+  setTimeout(() => d.remove(), isErr ? 8000 : 3500);
+}
+
+async function api(path, opts = {}) {
+  if (opts.body !== undefined) {
+    opts.method = opts.method || "POST";
+    opts.headers = { "Content-Type": "application/json" };
+    if (DEVICE && opts.body.device === undefined) opts.body.device = DEVICE;
+    opts.body = JSON.stringify(opts.body);
+  } else if (DEVICE && path.startsWith("/api/")) {
+    path += (path.includes("?") ? "&" : "?") + "device=" + encodeURIComponent(DEVICE);
+  }
+  const r = await fetch(path, opts);
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+}
+
+async function busy(btn, fn) {
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "working…";
+  try { return await fn(); }
+  catch (e) { toast(e.message, true); throw e; }
+  finally { btn.disabled = false; btn.textContent = old; }
+}
+
+// ---------- tabs ----------
+$$("#tabs button").forEach((b) =>
+  b.addEventListener("click", () => {
+    $$("#tabs button").forEach((x) => x.classList.remove("active"));
+    $$(".tab").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    $("#tab-" + b.dataset.tab).classList.add("active");
+    const load = TAB_LOADERS[b.dataset.tab];
+    if (load) load().catch((e) => toast(e.message, true));
+  })
+);
+
+// ---------- global state ----------
+let OPTIONS = { ds0_signaling: [], pri_switch_types: [] };
+let CONTROLLER = null;       // parsed controller from /api/t1
+let ALLOCS = [];             // editable allocation list
+let VOICE_PORT_NAMES = [];
+let EDITING_PEER = null;
+let DEVICE = null;           // active device id
+let DEVICES = [];            // roster from /api/devices
+let ETH_IFACES = [];
+let EDITING_IFACE = null;
+let SW_PORTS = [];
+
+// ---------- device selector ----------
+function deviceRole() {
+  const d = DEVICES.find((x) => x.id === DEVICE);
+  return d ? d.role : "router";
+}
+
+async function loadDevices() {
+  const d = await api("/api/devices");
+  DEVICES = d.devices;
+  if (!DEVICE || !DEVICES.some((x) => x.id === DEVICE))
+    DEVICE = DEVICES.length ? DEVICES[0].id : null;
+  $("#device-select").innerHTML = DEVICES.map((x) =>
+    `<option value="${x.id}" ${x.id === DEVICE ? "selected" : ""}>${x.name}</option>`).join("");
+  applyRoleTabs();
+}
+
+function applyRoleTabs() {
+  const role = deviceRole();
+  let activeHidden = false;
+  $$("#tabs button").forEach((b) => {
+    const roles = (b.dataset.roles || "router,switch").split(",");
+    const show = roles.includes(role);
+    b.style.display = show ? "" : "none";
+    if (!show && b.classList.contains("active")) activeHidden = true;
+  });
+  if (activeHidden) $$("#tabs button")[0].click();
+}
+
+$("#device-select").addEventListener("change", async (e) => {
+  DEVICE = e.target.value;
+  T1_SELECTED = null;   // don't carry a controller choice across devices
+  applyRoleTabs();
+  await loadState().catch((err) => toast(err.message, true));
+  const active = $("#tabs button.active").dataset.tab;
+  if (TAB_LOADERS[active]) TAB_LOADERS[active]().catch((err) => toast(err.message, true));
+});
+
+// ---------- dashboard / status ----------
+async function loadState() {
+  const s = await api("/api/state");
+  OPTIONS = s.options || OPTIONS;
+  $("#conn-badge").className = "badge " + (s.connected ? "on" : "off");
+  $("#conn-badge").textContent = s.connected ? "online" : "offline";
+  $("#router-line").textContent = s.connected
+    ? `${s.hostname || "?"} — ${s.transport}`
+    : `disconnected${s.last_error ? " — " + s.last_error : ""}`;
+  $("#console-prompt").textContent = (s.hostname || "router") + "#";
+
+  const cards = [];
+  if (s.summary) {
+    cards.push(["Hostname", s.summary.hostname]);
+    if (s.role === "switch") {
+      cards.push(["Interfaces", s.summary.interfaces]);
+    } else {
+      cards.push(["Dial peers", s.summary.dial_peers]);
+      cards.push(["Voice ports", s.summary.voice_ports]);
+      cards.push(["T1 controllers", s.summary.controllers]);
+      cards.push(["ISDN switch-type", s.summary.isdn_switch_type || "—"]);
+    }
+  }
+  $("#dash-cards").innerHTML = cards
+    .map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`)
+    .join("");
+  $("#dash-version").textContent =
+    (s.version || "no version info yet — hit Refresh") +
+    (s.uptime ? "\n" + s.uptime : "") +
+    (s.last_refresh
+      ? `\n\nconfig last read: ${new Date(s.last_refresh * 1000).toLocaleString()}`
+      : "\n\nconfig not read yet — hit Refresh");
+  return s;
+}
+
+$("#btn-refresh").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/refresh", { body: {} });
+    toast("running-config re-read from router");
+    await loadState();
+    const active = $("#tabs button.active").dataset.tab;
+    if (TAB_LOADERS[active]) await TAB_LOADERS[active]();
+  })
+);
+
+$("#btn-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/save", { body: {} });
+    toast("configuration saved to NVRAM");
+  })
+);
+
+// ---------- T1 ----------
+function allocColor(type) { return { pri: "pri", ds0: "ds0", data: "data" }[type] || ""; }
+
+function parseSlots(spec) {
+  const out = new Set();
+  for (const part of String(spec).split(",")) {
+    const p = part.trim();
+    if (!p) continue;
+    if (p.includes("-")) {
+      const [a, b] = p.split("-").map(Number);
+      for (let i = a; i <= b; i++) out.add(i);
+    } else out.add(Number(p));
+  }
+  return [...out].filter((n) => n >= 1 && n <= 24).sort((a, b) => a - b);
+}
+
+function renderSlotGrid() {
+  const owner = {};
+  for (const a of ALLOCS)
+    for (const s of parseSlots(a.timeslots)) owner[s] = a;
+  let html = "";
+  for (let i = 1; i <= 24; i++) {
+    const a = owner[i];
+    const cls = a ? allocColor(a.type) : "";
+    const dchan = a && a.type === "pri" && i === 24 ? " dchan" : "";
+    const label = a
+      ? a.type === "pri" ? (i === 24 ? "D" : "B")
+        : a.type === "ds0" ? "V" + a.id
+        : "S" + a.id
+      : "";
+    html += `<div class="slot ${cls}${dchan}" title="timeslot ${i}${a ? " — " + a.type : " — unused"}">${i}<small>${label}</small></div>`;
+  }
+  $("#t1-grid").innerHTML = html;
+}
+
+function allocRow(a, idx) {
+  const div = document.createElement("div");
+  div.className = "alloc " + allocColor(a.type);
+  const ts = `<label>Timeslots <input data-f="timeslots" value="${a.timeslots || ""}" style="width:8em"></label>`;
+  let mid = "";
+  if (a.type === "pri") {
+    const stOpts = OPTIONS.pri_switch_types
+      .map((t) => `<option ${t === a.switch_type ? "selected" : ""}>${t}</option>`).join("");
+    mid = `${ts}
+      <label>Switch type <select data-f="switch_type">${stOpts}</select></label>
+      <label>Emulate <select data-f="protocol_emulate">
+        <option value="" ${!a.protocol_emulate ? "selected" : ""}>user (default)</option>
+        <option value="network" ${a.protocol_emulate === "network" ? "selected" : ""}>network (be the CO)</option>
+      </select></label>
+      <label>D-chan IP <input data-f="ip_addr" value="${a.ip?.address || ""}" placeholder="optional" style="width:9em"></label>
+      <label>Mask <input data-f="ip_mask" value="${a.ip?.mask || ""}" placeholder="255.255.255.0" style="width:9em"></label>
+      <label>Trunk group <input data-f="trunk_group" value="${a.trunk_group ?? ""}" style="width:4em"></label>`;
+  } else if (a.type === "ds0") {
+    const sigOpts = OPTIONS.ds0_signaling
+      .map((t) => `<option ${t === a.signaling ? "selected" : ""}>${t}</option>`).join("");
+    mid = `<label>Group # <input data-f="id" type="number" min="0" max="23" value="${a.id ?? ""}" style="width:4em"></label>
+      ${ts}
+      <label>Signaling <select data-f="signaling">${sigOpts}</select></label>`;
+  } else {
+    mid = `<label>Group # <input data-f="id" type="number" min="0" max="23" value="${a.id ?? ""}" style="width:4em"></label>
+      ${ts}
+      <label>Encap <select data-f="encapsulation">
+        <option ${a.encapsulation === "ppp" ? "selected" : ""}>ppp</option>
+        <option ${a.encapsulation === "hdlc" ? "selected" : ""}>hdlc</option>
+      </select></label>
+      <label>Speed <select data-f="speed">
+        <option ${a.speed == 64 ? "selected" : ""}>64</option>
+        <option ${a.speed == 56 ? "selected" : ""}>56</option>
+      </select></label>
+      <label>IP <input data-f="ip_addr" value="${a.ip?.address || ""}" placeholder="optional" style="width:9em"></label>
+      <label>Mask <input data-f="ip_mask" value="${a.ip?.mask || ""}" placeholder="255.255.255.0" style="width:9em"></label>
+      <label>or unnumbered from <input data-f="ip_unnumbered" value="${a.ip_unnumbered || ""}" placeholder="Loopback1" style="width:8em"></label>`;
+  }
+  div.innerHTML = `<span class="tag">${a.type.toUpperCase()}</span>${mid}
+    <button class="del danger small">remove</button>`;
+  div.querySelectorAll("[data-f]").forEach((inp) =>
+    inp.addEventListener("input", () => {
+      const f = inp.dataset.f;
+      if (f === "ip_addr") { a.ip = a.ip || {}; a.ip.address = inp.value.trim(); }
+      else if (f === "ip_mask") { a.ip = a.ip || {}; a.ip.mask = inp.value.trim(); }
+      else a[f] = inp.value.trim();
+      renderSlotGrid();
+    })
+  );
+  div.querySelector(".del").addEventListener("click", () => {
+    ALLOCS.splice(idx, 1);
+    renderAllocs();
+  });
+  return div;
+}
+
+function renderAllocs() {
+  const list = $("#alloc-list");
+  list.innerHTML = "";
+  ALLOCS.forEach((a, i) => list.appendChild(allocRow(a, i)));
+  renderSlotGrid();
+}
+
+function freeSlots() {
+  const used = new Set();
+  for (const a of ALLOCS) parseSlots(a.timeslots).forEach((s) => used.add(s));
+  return [...Array(24).keys()].map((i) => i + 1).filter((s) => !used.has(s));
+}
+function nextGroupId() {
+  const used = new Set(ALLOCS.filter((a) => a.id !== undefined && a.id !== "").map((a) => Number(a.id)));
+  for (let i = 0; i < 24; i++) if (!used.has(i) && i !== 23) return i;
+  return 0;
+}
+function slotsToSpec(slots) {
+  if (!slots.length) return "";
+  const parts = [];
+  let i = 0;
+  while (i < slots.length) {
+    let j = i;
+    while (j + 1 < slots.length && slots[j + 1] === slots[j] + 1) j++;
+    parts.push(i === j ? String(slots[i]) : slots[i] + "-" + slots[j]);
+    i = j + 1;
+  }
+  return parts.join(",");
+}
+
+$("#alloc-add-pri").addEventListener("click", () => {
+  if (ALLOCS.some((a) => a.type === "pri")) return toast("only one PRI per controller", true);
+  const free = freeSlots();
+  if (!free.includes(24)) return toast("timeslot 24 is taken — free it up for the PRI D-channel", true);
+  ALLOCS.push({ type: "pri", timeslots: slotsToSpec(free), switch_type: "primary-ni",
+                protocol_emulate: "", incoming_voice: true });
+  renderAllocs();
+});
+$("#alloc-add-ds0").addEventListener("click", () => {
+  ALLOCS.push({ type: "ds0", id: nextGroupId(), timeslots: slotsToSpec(freeSlots()),
+                signaling: "e&m-wink-start" });
+  renderAllocs();
+});
+$("#alloc-add-data").addEventListener("click", () => {
+  ALLOCS.push({ type: "data", id: nextGroupId(), timeslots: slotsToSpec(freeSlots()),
+                encapsulation: "ppp", speed: 64 });
+  renderAllocs();
+});
+
+function desiredT1() {
+  const allocations = ALLOCS.map((a) => {
+    const out = { ...a };
+    if (out.ip && !out.ip.address) delete out.ip;
+    if (out.id !== undefined && out.id !== "") out.id = Number(out.id);
+    return out;
+  });
+  return {
+    controller: CONTROLLER.id,
+    framing: $("#t1-framing").value,
+    linecode: $("#t1-linecode").value,
+    clock_source: $("#t1-clock").value,
+    cablelength: $("#t1-cable").value || null,
+    allocations,
+  };
+}
+
+let T1_DATA = null, T1_SELECTED = null;
+async function loadT1(keepOutput) {
+  const d = await api("/api/t1");
+  T1_DATA = d;
+  const dev = DEVICES.find((x) => x.id === DEVICE);
+  $("#t1-dev").textContent = "on " + (dev ? dev.name : DEVICE);
+  const sel = $("#t1-ctrl-select");
+  sel.innerHTML = d.controllers.map((c) =>
+    `<option value="${c.id}" ${c.id === T1_SELECTED ? "selected" : ""}>${c.id}</option>`).join("");
+  CONTROLLER = d.controllers.find((c) => c.id === T1_SELECTED) || d.controllers[0];
+  if (!CONTROLLER) { $("#t1-dev").textContent = "(no T1 controllers on this device)"; return; }
+  T1_SELECTED = CONTROLLER.id;
+  sel.value = CONTROLLER.id;
+  $("#t1-framing").value = CONTROLLER.framing || "esf";
+  $("#t1-linecode").value = CONTROLLER.linecode || "b8zs";
+  $("#t1-clock").value = CONTROLLER.clock_source || "line";
+  $("#t1-cable").value = CONTROLLER.cablelength || "";
+
+  ALLOCS = [];
+  if (CONTROLLER.pri_group) {
+    const dchan = CONTROLLER.serial_interfaces?.["23"] || {};
+    ALLOCS.push({
+      type: "pri", timeslots: CONTROLLER.pri_group.timeslots,
+      switch_type: dchan.isdn_switch_type || d.isdn_switch_type || "primary-ni",
+      protocol_emulate: dchan.isdn_protocol_emulate || "",
+      incoming_voice: true,
+      trunk_group: dchan.trunk_group || "",
+      ip: dchan.ip && dchan.ip.address !== "dhcp" ? dchan.ip : undefined,
+    });
+  }
+  for (const g of CONTROLLER.ds0_groups)
+    ALLOCS.push({ type: "ds0", id: g.id, timeslots: g.timeslots, signaling: g.signaling });
+  for (const g of CONTROLLER.channel_groups) {
+    const iface = CONTROLLER.serial_interfaces?.[String(g.id)] || {};
+    ALLOCS.push({ type: "data", id: g.id, timeslots: g.timeslots, speed: g.speed,
+                  encapsulation: iface.encapsulation || "ppp",
+                  ip: iface.ip || undefined, ip_unnumbered: iface.ip_unnumbered || "",
+                  description: iface.description });
+  }
+  renderAllocs();
+  if (!keepOutput) $("#t1-preview-out").hidden = true;
+}
+$("#t1-ctrl-select").addEventListener("change", (e) => {
+  T1_SELECTED = e.target.value;
+  loadT1().catch((err) => toast(err.message, true));
+});
+
+$("#t1-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/t1/preview", { body: desiredT1() });
+    const out = $("#t1-preview-out");
+    out.hidden = false;
+    out.textContent =
+      (r.warnings.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "") +
+      r.commands.join("\n");
+  })
+);
+
+$("#t1-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if (!confirm("Apply this T1 layout to the router now?\nCalls in progress on this span will drop.")) return;
+    const r = await api("/api/t1/apply", { body: desiredT1() });
+    await loadT1(true);
+    const out = $("#t1-preview-out");
+    out.hidden = false;
+    out.textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length
+        ? "ERRORS — the router rejected these commands:\n" +
+          r.errors.map((x) => "  " + x.command + "\n    " + x.output).join("\n")
+        : "✓ applied cleanly");
+    toast(r.errors.length ? "applied with errors — details below the Apply button" : "T1 layout applied",
+          !!r.errors.length);
+    out.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  })
+);
+
+// ---------- dial peers ----------
+function peerRow(p) {
+  const flags = [];
+  if (p.direct_inward_dial) flags.push("DID");
+  if (p.incoming_called_number) flags.push("in:" + p.incoming_called_number);
+  if (p.forward_digits) flags.push("fwd:" + p.forward_digits);
+  if (p.codec || p.voice_class_codec) flags.push(p.codec || "vc-codec " + p.voice_class_codec);
+  if (p.shutdown) flags.push("SHUT");
+  return `<tr>
+    <td>${p.tag}</td><td>${p.kind}</td>
+    <td>${p.destination_pattern || ""}</td>
+    <td>${p.port || p.session_target || ""}</td>
+    <td>${p.description || ""}</td>
+    <td>${flags.map((f) => `<span class="flag">${f}</span>`).join("")}</td>
+    <td>
+      <button class="small" data-edit="${p.tag}">edit</button>
+      <button class="small" data-copy="${p.tag}" title="new peer pre-filled from this one">copy</button>
+      <button class="small danger" data-del="${p.tag}">del</button>
+    </td></tr>`;
+}
+
+let PEERS = [];
+async function loadPeers() {
+  const d = await api("/api/dialpeers");
+  PEERS = d.dial_peers;
+  VOICE_PORT_NAMES = d.voice_ports;
+  renderPeerTable();
+  loadDialPlan().catch(() => {});
+}
+
+// ---------- call-path tracer ----------
+$("#trace-go").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const body = {};
+    const num = $("#trace-num").value.trim();
+    const a = $("#trace-a").value.trim(), b = $("#trace-b").value.trim();
+    if (a && b) { body.range_start = a; body.range_end = b; }
+    else if (num) { body.number = num; }
+    else return toast("enter a number or a range", true);
+    const r = await api("/api/dialpeers/trace", { body });
+    $("#trace-out").innerHTML = r.results.map((res) => {
+      const badge = res.no_match
+        ? `<span class="trace-badge bad">no match — call fails</span>`
+        : `<span class="trace-badge ok">→ ${res.hop || "?"}</span>`;
+      const hops = res.peers.map((p) => `
+        <div class="trace-hop ${p.is_winner ? "win" : ""}">
+          <span class="tag">peer ${p.tag}</span>
+          <span class="pat">${p.pattern || ""}</span>
+          <span>${p.hop}</span>
+          ${p.preference ? `<span class="tag">pref ${p.preference}</span>` : ""}
+          ${p.huntstop ? `<span class="tag">huntstop</span>` : ""}
+          ${p.description ? `<span class="tag">${p.description}</span>` : ""}
+        </div>`).join("") ||
+        `<div class="trace-hop trace-none">no dial peer matches — call gets busy/reorder</div>`;
+      return `<div class="trace-num"><div class="th"><b>${res.number}</b>${badge}</div>${hops}</div>`;
+    }).join("");
+  })
+);
+
+// ---------- dial plan ----------
+async function loadDialPlan() {
+  const d = await api("/api/dialplan");
+  $("#dp-trunk").innerHTML = d.trunk_ports.map((t) =>
+    `<option ${t === d.plan.trunk_port ? "selected" : ""}>${t}</option>`).join("");
+  $("#dp-access").value = d.plan.access_digit ?? "9";
+  $("#dp-unknown").checked = d.plan.unknown_to_trunk !== false;
+  $("#dp-exclusions").value = (d.plan.exclusions || []).join(", ");
+}
+function dialPlanFromForm() {
+  return { plan: {
+    trunk_port: $("#dp-trunk").value,
+    access_digit: $("#dp-access").value.trim(),
+    unknown_to_trunk: $("#dp-unknown").checked,
+    exclusions: $("#dp-exclusions").value.split(",").map((s) => s.trim()).filter(Boolean),
+  }};
+}
+$("#dp-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dialplan", { body: { ...dialPlanFromForm(), preview: true } });
+    $("#dp-out").hidden = false;
+    $("#dp-out").textContent =
+      (r.warnings.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "") +
+      r.commands.join("\n");
+  })
+);
+$("#dp-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dialplan", { body: dialPlanFromForm() });
+    $("#dp-out").hidden = false;
+    $("#dp-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length
+        ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+        : "✓ dial plan applied" +
+          (r.warnings.length ? "\n! " + r.warnings.join("\n! ") : ""));
+    toast(r.errors.length ? "applied with errors" : "dial plan applied", !!r.errors.length);
+    await loadPeers();
+  })
+);
+
+function renderPeerTable() {
+  const f = $("#peer-filter").value.toLowerCase();
+  const rows = PEERS.filter((p) =>
+    !f || JSON.stringify(p).toLowerCase().includes(f)).map(peerRow).join("");
+  $("#peer-table tbody").innerHTML = rows || `<tr><td colspan="7">no dial peers</td></tr>`;
+  $$("#peer-table [data-edit]").forEach((b) =>
+    b.addEventListener("click", () => openPeerEditor(
+      PEERS.find((p) => p.tag == b.dataset.edit))));
+  $$("#peer-table [data-copy]").forEach((b) =>
+    b.addEventListener("click", () => openPeerEditor(
+      PEERS.find((p) => p.tag == b.dataset.copy), true)));
+  $$("#peer-table [data-del]").forEach((b) =>
+    b.addEventListener("click", () => deletePeer(Number(b.dataset.del))));
+}
+$("#peer-filter").addEventListener("input", renderPeerTable);
+
+function openPeerEditor(p, asCopy) {
+  EDITING_PEER = asCopy ? null : p;   // a copy is a brand-new peer
+  $("#peer-editor").hidden = false;
+  $("#peer-editor-title").textContent = asCopy
+    ? `New dial peer (copy of ${p.tag} — set a new tag & pattern)`
+    : p ? `Edit dial peer ${p.tag}` : "New dial peer";
+  $("#pe-tag").value = p && !asCopy ? p.tag : nextPeerTag();
+  $("#pe-tag").disabled = !!p && !asCopy;
+  $("#pe-kind").value = p?.kind || "pots";
+  $("#pe-desc").value = p?.description || "";
+  $("#pe-pattern").value = p?.destination_pattern || "";
+  $("#pe-incoming").value = p?.incoming_called_number || "";
+  $("#pe-port").innerHTML = `<option value=""></option>` +
+    VOICE_PORT_NAMES.map((v) => `<option ${v === p?.port ? "selected" : ""}>${v}</option>`).join("");
+  $("#pe-fwd").value = p?.forward_digits || "";
+  $("#pe-prefix").value = p?.prefix || "";
+  $("#pe-did").checked = !!p?.direct_inward_dial;
+  $("#pe-sipreg").checked = !!p?.auth_username;
+  $("#pe-authuser").value = p?.auth_username || "";
+  $("#pe-authpw").value = "";
+  updateSipRegVisibility();
+  $("#pe-extra").value = "";
+  const cur = $("#pe-current");
+  if (p && p.raw_lines && p.raw_lines.length) {
+    cur.hidden = false;
+    cur.textContent = (asCopy ? "copied from peer " + p.tag + ":"
+                              : "current config on router:") +
+      "\n dial-peer voice " + p.tag + " " + p.kind +
+      "\n  " + p.raw_lines.join("\n  ");
+  } else {
+    cur.hidden = true;
+  }
+  $("#pe-target").value = p?.session_target || "";
+  $("#pe-proto").value = p?.session_protocol || "";
+  $("#pe-codec").value = p?.codec || "";
+  $("#pe-dtmf").value = p?.dtmf_relay || "";
+  $("#pe-vad").value = p?.vad === false ? "off" : p?.vad === true ? "on" : "";
+  $("#pe-pref").value = p?.preference || "";
+  $("#pe-xout").value = p?.translation_profile_out || "";
+  $("#pe-huntstop").checked = !!p?.huntstop;
+  updatePeerKindVisibility();
+  $("#pe-preview-out").hidden = true;
+  $("#peer-editor").scrollIntoView({ behavior: "smooth" });
+}
+function nextPeerTag() {
+  const used = new Set(PEERS.map((p) => p.tag));
+  let t = 2000;
+  while (used.has(t)) t++;
+  return t;
+}
+function updatePeerKindVisibility() {
+  const kind = $("#pe-kind").value;
+  $$(".pots-only").forEach((el) => (el.style.display = kind === "pots" ? "" : "none"));
+  $$(".voip-only").forEach((el) => (el.style.display = kind === "voip" ? "" : "none"));
+}
+$("#pe-kind").addEventListener("change", updatePeerKindVisibility);
+function updateSipRegVisibility() {
+  const on = $("#pe-sipreg").checked && $("#pe-kind").value === "pots";
+  $$(".sipreg-only").forEach((el) => (el.style.display = on ? "" : "none"));
+}
+$("#pe-sipreg").addEventListener("change", () => {
+  updateSipRegVisibility();
+  if ($("#pe-sipreg").checked && !$("#pe-authuser").value.trim())
+    $("#pe-authuser").value = $("#pe-pattern").value.trim();
+});
+$("#peer-new").addEventListener("click", () => openPeerEditor(null));
+$("#pe-cancel").addEventListener("click", () => ($("#peer-editor").hidden = true));
+
+function peerFromForm() {
+  const kind = $("#pe-kind").value;
+  const peer = {
+    tag: Number($("#pe-tag").value),
+    kind,
+    description: $("#pe-desc").value.trim(),
+    destination_pattern: $("#pe-pattern").value.trim(),
+    incoming_called_number: $("#pe-incoming").value.trim(),
+  };
+  if (kind === "pots") {
+    peer.port = $("#pe-port").value;
+    peer.forward_digits = $("#pe-fwd").value.trim();
+    peer.prefix = $("#pe-prefix").value.trim();
+    peer.direct_inward_dial = $("#pe-did").checked;
+    if ($("#pe-sipreg").checked) {
+      if ($("#pe-authpw").value) {
+        peer.auth_username = $("#pe-authuser").value.trim() || peer.destination_pattern;
+        peer.auth_password = $("#pe-authpw").value;
+      } else if (!EDITING_PEER?.auth_username) {
+        toast("SIP registration needs a password (existing credentials are kept if editing)", true);
+      } // editing with blank password = keep the credentials already on the router
+    } else if (EDITING_PEER?.auth_username) {
+      peer._clear = { ...(peer._clear || {}), auth_username: true };
+      peer.prev_auth_username = EDITING_PEER.auth_username;
+    }
+  } else {
+    peer.session_target = $("#pe-target").value.trim();
+    peer.session_protocol = $("#pe-proto").value;
+    peer.codec = $("#pe-codec").value;
+    peer.dtmf_relay = $("#pe-dtmf").value;
+    if ($("#pe-vad").value) peer.vad = $("#pe-vad").value === "on";
+  }
+  if ($("#pe-pref").value) peer.preference = Number($("#pe-pref").value);
+  peer.translation_profile_out = $("#pe-xout").value.trim();
+  peer.huntstop = $("#pe-huntstop").checked;
+  const extra = $("#pe-extra").value.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (extra.length) peer.extra_lines = extra;
+  // when editing, emit `no ...` for fields that were set and are now blank
+  if (EDITING_PEER) {
+    const clear = {};
+    const map = { description: "description", destination_pattern: "destination_pattern",
+      incoming_called_number: "incoming_called_number", port: "port",
+      forward_digits: "forward_digits", prefix: "prefix",
+      direct_inward_dial: "direct_inward_dial", session_target: "session_target",
+      codec: "codec", dtmf_relay: "dtmf_relay" };
+    for (const k of Object.keys(map))
+      if (EDITING_PEER[k] && !peer[k]) clear[k] = true;
+    peer._clear = clear;
+  }
+  return peer;
+}
+
+$("#pe-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dialpeers/preview", { body: { peer: peerFromForm() } });
+    $("#pe-preview-out").hidden = false;
+    $("#pe-preview-out").textContent = r.commands.join("\n");
+  })
+);
+$("#pe-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dialpeers/apply", { body: { peer: peerFromForm() } });
+    if (r.errors.length) {
+      $("#pe-preview-out").hidden = false;
+      $("#pe-preview-out").textContent = "ERRORS:\n" +
+        r.errors.map((x) => x.command + "\n  " + x.output).join("\n");
+      toast("applied with errors", true);
+    } else {
+      toast("dial peer applied");
+      $("#peer-editor").hidden = true;
+    }
+    await loadPeers();
+  })
+);
+async function deletePeer(tag) {
+  if (!confirm(`Delete dial peer ${tag}?`)) return;
+  try {
+    await api("/api/dialpeers/apply", { body: { peer: { tag }, delete: true } });
+    toast(`dial peer ${tag} removed`);
+    await loadPeers();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------- voice ports (+ bulk numbering) ----------
+async function loadPorts() {
+  const d = await api("/api/voiceports");
+  $("#vp-table tbody").innerHTML = d.voice_ports.map((v) => `<tr data-vport="${v.name}">
+    <td><input type="checkbox" class="vp-sel" value="${v.name}"></td>
+    <td>${v.name}</td><td>${v.signal || ""}</td><td>${v.description || ""}</td>
+    <td>${v.dial_peers.map((p) => `<span class="flag">${p.tag}→${p.pattern || "?"}</span>`).join("")}</td>
+    <td>
+      <input class="vp-plar" value="${v.plar || ""}" placeholder="—" style="width:5em"
+        title="number to auto-dial on off-hook">
+      <label class="checkbox" style="display:inline"><input type="checkbox" class="vp-opx"
+        ${v.plar_opx ? "checked" : ""} title="opx: delay ringdown until far end answers"> opx</label>
+      <button class="small accent" data-plarset="${v.name}">set</button>
+      ${v.plar ? `<button class="small danger" data-plarclear="${v.name}">clear</button>` : ""}
+    </td>
+  </tr>`).join("") || `<tr><td colspan="6">none</td></tr>`;
+  $$(".vp-sel").forEach((c) => c.addEventListener("change", vpCount));
+  $$("#vp-table [data-plarset]").forEach((b) =>
+    b.addEventListener("click", () => setPlar(b.dataset.plarset, false, b)));
+  $$("#vp-table [data-plarclear]").forEach((b) =>
+    b.addEventListener("click", () => setPlar(b.dataset.plarclear, true, b)));
+  vpCount();
+}
+async function setPlar(port, clear, btn) {
+  const row = $(`#vp-table tr[data-vport="${port}"]`);
+  const number = row.querySelector(".vp-plar").value.trim();
+  if (!clear && !number) return toast("enter a number to ring down to", true);
+  await busy(btn, async () => {
+    const r = await api("/api/voiceports/plar", { body: {
+      port, number, opx: row.querySelector(".vp-opx").checked, clear } });
+    toast(r.errors.length
+      ? port + ": " + r.errors.map((x) => x.output).join("; ")
+      : clear ? "PLAR cleared on " + port
+              : port + " now rings down to " + number, !!r.errors.length);
+    await loadPorts();
+  });
+}
+function vpSelected() {
+  return $$(".vp-sel:checked").map((c) => c.value);
+}
+function vpCount() {
+  $("#vp-selcount").textContent = vpSelected().length + " selected";
+}
+$("#vp-selall").addEventListener("change", (e) => {
+  $$(".vp-sel").forEach((c) => (c.checked = e.target.checked));
+  vpCount();
+});
+async function vpBulk(preview, btn) {
+  const ports = vpSelected();
+  if (!ports.length) return toast("select some ports first", true);
+  const start = $("#vp-start").value.trim();
+  if (!start) return toast("enter a start number", true);
+  await busy(btn, async () => {
+    const r = await api("/api/voiceports/bulk", { body: {
+      ports, start_number: start,
+      label_prefix: $("#vp-prefix").value.trim(), preview } });
+    const out = $("#vp-bulk-out");
+    out.hidden = false;
+    out.textContent =
+      (r.notes?.length ? "! " + r.notes.join("\n! ") + "\n\n" : "") +
+      r.commands.join("\n") +
+      (preview ? "" : "\n\n" + (r.errors.length
+        ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+        : "✓ applied"));
+    if (!preview) {
+      toast(r.errors.length ? "applied with errors" : `numbers assigned to ${ports.length} ports`,
+            !!r.errors?.length);
+      await loadPorts();
+    }
+  });
+}
+$("#vp-bulk-preview").addEventListener("click", (e) => vpBulk(true, e.target));
+$("#vp-bulk-apply").addEventListener("click", (e) => vpBulk(false, e.target));
+
+// ---------- phones ----------
+async function loadPhones() {
+  loadDirectory().catch(() => {});
+  const d = await api("/api/phones");
+  const g = d.global;
+  $("#cme-status").innerHTML = g && g.mode === "cme"
+    ? `Registrar <b>enabled</b> — mode ${g.mode}, source ${g.source_address || "?"}:${g.port || 5060},
+       max ${g.max_pool ?? "?"} phones / ${g.max_dn ?? "?"} numbers.
+       Provisioning files served from flash: ${d.tftp_files.length} file(s).`
+    : `Registrar <b>not enabled</b> (mode: ${g ? g.mode || "unset" : "none"}) —
+       hit "Enable / update registrar" once. Server IP will be ${d.server_ip}.`;
+  $("#phone-table tbody").innerHTML = d.phones.map((p) => `<tr>
+    <td>${p.protocol} ${p.pool_id}</td><td>${p.vendor}</td><td>${p.mac || ""}</td>
+    <td>${p.number || "?"}</td><td>${p.label || ""}</td>
+    <td><button class="small" data-phedit='${JSON.stringify(p).replace(/'/g, "&#39;")}'>edit</button>
+        <button class="small" data-phreboot="${p.mac || ""}" title="bounce PoE on its switch port">reboot</button>
+        <button class="small danger" data-phdel='${JSON.stringify(p).replace(/'/g, "&#39;")}'>del</button></td>
+  </tr>`).join("") || `<tr><td colspan="6">no phones provisioned</td></tr>`;
+  $$("#phone-table [data-phreboot]").forEach((b) =>
+    b.addEventListener("click", () =>
+      busy(b, async () => {
+        const r = await api("/api/phones/reboot", { body: { mac: b.dataset.phreboot } });
+        toast("power-cycled phone on " + r.port);
+      })));
+  $$("#phone-table [data-phedit]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const p = JSON.parse(b.dataset.phedit);
+      openPhoneEditor(p.mac, p.number, p.label, p.protocol);
+    }));
+  $$("#phone-table [data-phdel]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const p = JSON.parse(b.dataset.phdel);
+      if (!confirm(`Remove ${p.protocol} phone ${p.number || p.mac}?`)) return;
+      try {
+        await api("/api/phones/apply", { body: { delete: true,
+          phone: { protocol: p.protocol, pool_id: p.pool_id,
+                   ephone_id: p.pool_id, mac: p.mac } } });
+        toast("phone removed");
+        await loadPhones();
+      } catch (e) { toast(e.message, true); }
+    }));
+}
+function openPhoneEditor(mac, num, label, proto) {
+  $("#phone-editor").hidden = false;
+  $("#ph-mac").value = mac || "";
+  $("#ph-num").value = num || "";
+  $("#ph-label").value = label || "";
+  $("#ph-proto").value = proto ||
+    (mac && mac.replace(/[^0-9a-fA-F]/g, "").toLowerCase().startsWith("0004f2")
+      ? "sip" : "sccp");
+  $("#ph-mac").focus();
+}
+$("#phone-new").addEventListener("click", () => openPhoneEditor());
+$("#ph-cancel").addEventListener("click", () => ($("#phone-editor").hidden = true));
+$("#ph-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/phones/apply", { body: { phone: {
+      protocol: $("#ph-proto").value,
+      mac: $("#ph-mac").value.trim(),
+      number: $("#ph-num").value.trim(),
+      label: $("#ph-label").value.trim() } } });
+    $("#phone-out").hidden = false;
+    $("#phone-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+                       : "✓ applied — now Push provisioning files & power-cycle the phone");
+    toast(r.errors.length ? "applied with errors" : "phone saved", !!r.errors.length);
+    $("#phone-editor").hidden = true;
+    await loadPhones();
+  })
+);
+$("#cme-setup").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/phones/setup", { body: {} });
+    $("#phone-out").hidden = false;
+    $("#phone-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+                       : "✓ registrar configured");
+    toast(r.errors.length ? "errors — see output" : "SIP registrar enabled", !!r.errors.length);
+    await loadPhones();
+  })
+);
+$("#phone-push").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/phones/pushfiles", { body: {} });
+    $("#phone-out").hidden = false;
+    $("#phone-out").textContent =
+      "pushed to flash: " + (r.pushed.join(", ") || "(none)") +
+      (r.tftp_commands.length ? "\n" + r.tftp_commands.join("\n") : "") +
+      (r.errors.length ? "\n\nERRORS:\n" + r.errors.map((x) => x.file + ":\n" + x.output).join("\n\n") : "");
+    toast(r.errors.length ? "some files failed" : "provisioning files live on router TFTP",
+          !!r.errors.length);
+    await loadPhones();
+  })
+);
+async function loadDirectory() {
+  const d = await api("/api/phones/directory");
+  $("#dir-count").textContent = d.entries.length + " entries";
+  $("#dir-text").value = d.entries.map((e) =>
+    [e.number, e.first, e.last].join(" | ")).join("\n");
+}
+$("#dir-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const entries = $("#dir-text").value.split("\n").map((l) => {
+      const [number, first, last] = l.split("|").map((s) => (s || "").trim());
+      return { number, first, last };
+    }).filter((e) => e.number);
+    const r = await api("/api/phones/directory", { body: { entries } });
+    toast(`directory saved: ${r.count} entries` +
+          (r.skipped ? ` (${r.skipped} skipped — bad numbers)` : ""));
+    await loadDirectory();
+  })
+);
+
+$("#phone-scan").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/phones/discover");
+    $("#detect-table tbody").innerHTML = r.phones.map((p) => `<tr>
+      <td>${p.switch_port}</td><td>${p.poe_device || p.platform}</td>
+      <td>${p.mac || "?"}</td>
+      <td>${p.poe_power != null ? p.poe_power.toFixed(1) + "W" : ""}</td>
+      <td>${p.provisioned ? "provisioned ✓" : "new"}</td>
+      <td>${p.mac ? `<button class="small accent" data-prov="${p.mac}">provision</button>` : ""}</td>
+    </tr>`).join("") || `<tr><td colspan="6">no phones detected via CDP</td></tr>`;
+    $$("#detect-table [data-prov]").forEach((b) =>
+      b.addEventListener("click", () => openPhoneEditor(b.dataset.prov)));
+  })
+);
+
+// ---------- extension grid (dashboard) ----------
+let extTimer = null;
+let extBusy = false;
+async function loadExtGrid() {
+  if (deviceRole() !== "router") {
+    $("#ext-grid-panel").style.display = "none";
+    return;
+  }
+  $("#ext-grid-panel").style.display = "";
+  if (extBusy) return;   // a slow poll is still running — don't stack
+  extBusy = true;
+  let d;
+  try {
+    d = await api("/api/phones/status");
+  } finally {
+    extBusy = false;
+  }
+  const label = { idle: "on hook", offhook: "OFF HOOK", ringing: "RINGING",
+                  connected: "connected", failed: "CALL FAILED",
+                  registered: "idle", unregistered: "offline" };
+  $("#ext-grid").innerHTML = d.extensions.map((x) => {
+    let st = label[x.state] || x.state;
+    if (x.state === "connected")
+      st = (x.direction || "connected") + " " + (x.peer || "");
+    return `
+    <div class="ext ${x.state}" title="${x.kind} @ ${x.where} — ${x.oper}">
+      <div class="num">${x.number}</div>
+      <div class="lab">${x.label || x.where}</div>
+      <div class="st">${st}</div>
+    </div>`;
+  }).join("") || `<p class="hint">no extensions configured yet</p>`;
+
+  // trunk timeslot strip
+  if (d.pri) {
+    $("#pri-panel").hidden = false;
+    $("#pri-name").textContent = "T1 " + d.pri.controller;
+    $("#pri-grid").innerHTML = d.pri.slots.map((s) => {
+      const cls = s.kind === "data" ? "data"
+        : s.kind === "dchan" ? "pri dchan"
+        : s.kind === "b" ? (s.busy ? "busyb" : "b") : "";
+      const lab = s.kind === "data" ? "P" : s.kind === "dchan" ? "D"
+        : s.kind === "b" ? (s.busy ? "●" : "B") : "";
+      return `<div class="slot ${cls}" title="timeslot ${s.n} — ${s.kind}${s.busy && s.kind === "b" ? " (in call)" : ""}">${s.n}<small>${lab}</small></div>`;
+    }).join("");
+  } else {
+    $("#pri-panel").hidden = true;
+  }
+
+  // recent calls ticker
+  if (d.recent && d.recent.length) {
+    $("#recent-panel").hidden = false;
+    $("#recent-list").innerHTML = d.recent.map((c) => `
+      <div class="recent-row">
+        <span class="t">${(c.setup_time || "").slice(0, 24)}</span>
+        <span class="n">${c.caller || "?"} → ${c.called || "?"}</span>
+        <span class="${c.answered ? "ok" : "bad"}">${c.answered
+          ? Math.floor(c.duration_sec / 60) + ":" + String(c.duration_sec % 60).padStart(2, "0")
+            + "  $" + c.charge.toFixed(2)
+          : "no answer"}</span>
+      </div>`).join("");
+  } else {
+    $("#recent-panel").hidden = true;
+  }
+}
+function extTick() {
+  const dashActive = $("#tab-dashboard").classList.contains("active");
+  if (dashActive && !document.hidden && $("#ext-auto").checked && DEVICE)
+    loadExtGrid().catch(() => {});
+}
+$("#ext-refresh").addEventListener("click", (e) => busy(e.target, loadExtGrid));
+
+// ---------- IVR ----------
+let IVR = { media: [], apps: [], numbers: [] };
+async function loadIvr() {
+  const d = await api("/api/ivr");
+  IVR = d;
+  $("#ivr-flash-free").textContent = d.flash_free != null
+    ? (d.flash_free / 1024 / 1024).toFixed(1) + " MB flash free" : "";
+  $("#ivr-files tbody").innerHTML = d.media.map((f) => `<tr>
+    <td><input type="checkbox" class="ivr-sel" value="${f.name}" ${f.on_flash ? "" : "checked"}></td>
+    <td>${f.name}</td><td>${(f.size / 1024).toFixed(1)}k</td>
+    <td class="mono">flash:${f.flash_path}</td>
+    <td>${f.on_flash ? "✓" : "—"}</td></tr>`).join("")
+    || `<tr><td colspan="5">media folder is empty</td></tr>`;
+  $("#ivr-apps tbody").innerHTML = d.apps.map((a) => `<tr>
+    <td>${a.name}</td><td class="mono">${a.script}</td>
+    <td class="mono">${Object.entries(a.params).map(([k, v]) => k + "=" + v).join(" ")}
+        ${a.paramspaces.english ? '<span class="flag">english</span>' : ""}</td>
+    <td><button class="small" data-iareload="${a.name}">reload</button>
+        <button class="small danger" data-iadel="${a.name}">del</button></td>
+  </tr>`).join("") || `<tr><td colspan="4">no applications configured</td></tr>`;
+  $("#ivr-nums tbody").innerHTML = d.numbers.map((n) => `<tr>
+    <td>${n.number}</td><td>${n.service}</td><td>${n.tag}</td>
+    <td><button class="small danger" data-indel="${n.number}">del</button></td>
+  </tr>`).join("") || `<tr><td colspan="4">no IVR numbers</td></tr>`;
+
+  const tcl = d.media.filter((f) => f.name.endsWith(".tcl"));
+  const audio = d.media.filter((f) => f.name.endsWith(".au") && !f.name.startsWith("en/"));
+  $("#ia-script").innerHTML = tcl.map((f) => `<option>${f.flash_path}</option>`).join("");
+  $("#ia-audio").innerHTML = `<option value="">(none — script has its own logic)</option>` +
+    audio.map((f) => `<option>flash:/${f.flash_path}</option>`).join("");
+  $("#in-service").innerHTML = d.apps.map((a) => `<option>${a.name}</option>`).join("");
+
+  $$("#ivr-apps [data-iadel]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm(`Remove application ${b.dataset.iadel}?`)) return;
+      try {
+        await api("/api/ivr/app", { body: { delete: true, app: { name: b.dataset.iadel, script: "x.tcl" } } });
+        toast("application removed");
+        await loadIvr();
+      } catch (e) { toast(e.message, true); }
+    }));
+  $$("#ivr-apps [data-iareload]").forEach((b) =>
+    b.addEventListener("click", () =>
+      busy(b, async () => {
+        await api("/api/ivr/reload", { body: { app: b.dataset.iareload } });
+        toast(b.dataset.iareload + " script reloaded");
+      })));
+  $$("#ivr-nums [data-indel]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm(`Unassign number ${b.dataset.indel}?`)) return;
+      try {
+        await api("/api/ivr/number", { body: { delete: true, number: b.dataset.indel } });
+        toast("number unassigned");
+        await loadIvr();
+      } catch (e) { toast(e.message, true); }
+    }));
+}
+$("#ivr-selall").addEventListener("change", (e) =>
+  $$(".ivr-sel").forEach((c) => (c.checked = e.target.checked)));
+$("#ivr-push").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const files = $$(".ivr-sel:checked").map((c) => c.value);
+    if (!files.length) return toast("select some files", true);
+    const r = await api("/api/ivr/push", { body: { files } });
+    $("#ivr-files-out").hidden = false;
+    $("#ivr-files-out").textContent =
+      "pushed: " + (r.pushed.join(", ") || "(none)") +
+      (r.errors.length ? "\n\nERRORS:\n" +
+        r.errors.map((x) => x.file + ": " + x.output).join("\n") : "");
+    toast(r.errors.length ? "some pushes failed" : `${r.pushed.length} file(s) on router`,
+          !!r.errors.length);
+    await loadIvr();
+  })
+);
+$("#ivr-upload-btn").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const inp = $("#ivr-upload");
+    if (!inp.files.length) return toast("choose a file first", true);
+    const fd = new FormData();
+    fd.append("file", inp.files[0]);
+    const resp = await fetch("/api/ivr/upload", { method: "POST", body: fd });
+    const r = await resp.json();
+    if (!resp.ok) throw new Error(r.error);
+    toast(r.name + (r.converted ? " (converted to .au)" : "") + " added to media folder");
+    inp.value = "";
+    await loadIvr();
+  })
+);
+$("#ia-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const app = { name: $("#ia-name").value.trim(),
+                  script: $("#ia-script").value,
+                  english: $("#ia-english").checked, params: {} };
+    if ($("#ia-audio").value) app.params["playback-file"] = $("#ia-audio").value;
+    const r = await api("/api/ivr/app", { body: { app } });
+    $("#ivr-out").hidden = false;
+    $("#ivr-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n") : "✓ applied");
+    toast(r.errors.length ? "applied with errors" : "application saved", !!r.errors.length);
+    await loadIvr();
+  })
+);
+$("#in-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/ivr/number", { body: {
+      number: $("#in-number").value.trim(), service: $("#in-service").value } });
+    toast(r.errors.length ? "errors assigning number" : "number assigned", !!r.errors.length);
+    await loadIvr();
+  })
+);
+
+// ---------- security ----------
+async function loadSecurity() {
+  const d = await api("/api/security");
+  $("#sec-dev").textContent = d.device;
+  const a = d.audit;
+  const card = (k, ok, good, bad) =>
+    `<div class="card"><div class="k">${k}</div>
+     <div class="v" style="font-size:15px;color:${ok ? "var(--green)" : "var(--red)"}">${ok ? good : bad}</div></div>`;
+  $("#sec-audit").innerHTML =
+    card("Enable secret", a.enable_secret, "set", "missing") +
+    card("Password encryption", a.password_encryption, "on", "off") +
+    card("SSH", a.ssh_enabled, "enabled", "off") +
+    card("Telnet", !a.telnet_enabled, "closed", "open") +
+    card("HTTP server", !a.http_server, "off", "on") +
+    card("VTY ACL", a.vty_has_access_class, "applied", "none") +
+    card("MOTD banner", a.banner, "set", "none");
+  $("#sec-domain").value = a.domain_name || "";
+  $("#sec-encrypt").checked = a.password_encryption;
+  $("#sec-nohttp").checked = !a.http_server;
+  $("#sec-https").checked = d.webapp.https;
+}
+function secOut(r) {
+  $("#sec-out").hidden = false;
+  $("#sec-out").textContent = r.commands.join("\n") + "\n\n" +
+    (r.errors?.length
+      ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+      : "✓ applied");
+  toast(r.errors?.length ? "applied with errors" : "security change applied",
+        !!r.errors?.length);
+}
+$("#sec-pw-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const what = {
+      enable_secret: $("#sec-enable").value,
+      vty_password: $("#sec-vty").value,
+      console_password: $("#sec-con").value,
+      use_local_login: $("#sec-locallogin").checked,
+    };
+    if ($("#sec-user").value.trim())
+      what.local_user = { name: $("#sec-user").value.trim(),
+                          password: $("#sec-userpw").value };
+    secOut(await api("/api/security/apply", { body: { section: "passwords", what } }));
+    await loadSecurity();
+  })
+);
+$("#sec-ssh-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if ($("#sec-transport").value === "ssh" &&
+        !confirm("SSH-only will close telnet. Is the app already set to use ssh transport for this device?")) return;
+    secOut(await api("/api/security/apply", { body: { section: "ssh",
+      domain: $("#sec-domain").value.trim(),
+      modulus: Number($("#sec-modulus").value),
+      transport: $("#sec-transport").value } }));
+    await loadSecurity();
+  })
+);
+$("#sec-acl-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const subnets = $("#sec-subnets").value.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!confirm("Applying a vty ACL can cut off this app if its subnet isn't listed. Continue?")) return;
+    secOut(await api("/api/security/apply", { body: { section: "acl", subnets } }));
+    await loadSecurity();
+  })
+);
+$("#sec-acl-remove").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    secOut(await api("/api/security/apply", { body: { section: "acl", remove: true } }));
+    await loadSecurity();
+  })
+);
+$("#sec-harden-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    secOut(await api("/api/security/apply", { body: { section: "harden", opts: {
+      password_encryption: $("#sec-encrypt").checked,
+      disable_http: $("#sec-nohttp").checked,
+      banner: $("#sec-banner").value.trim() } } }));
+    await loadSecurity();
+  })
+);
+$("#sec-webapp-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const body = { https: $("#sec-https").checked };
+    if ($("#sec-uipw").value !== "") body.ui_password = $("#sec-uipw").value;
+    const r = await api("/api/security/webapp", { body });
+    toast("saved: " + (r.changed.join(", ") || "no changes"));
+  })
+);
+
+// ---------- billing ----------
+function fmtDur(sec) {
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+let CDR_CALLS = [];
+async function loadBilling() {
+  const d = await api("/api/cdr");
+  CDR_CALLS = d.calls;
+  $("#bill-rate").value = d.rate_per_minute;
+  $("#bill-company").value = d.company;
+  $("#bill-title").value = d.title;
+  $("#cdr-auto").checked = !!d.autopoll.enabled;
+  $("#cdr-interval").value = d.autopoll.interval_sec;
+  $("#bill-total").textContent = `total: $${d.total_charge.toFixed(2)} (${d.calls.length} calls)`;
+  renderCdrTable();
+}
+function renderCdrTable() {
+  const calls = $("#cdr-hide-unanswered").checked
+    ? CDR_CALLS.filter((c) => c.answered) : CDR_CALLS;
+  $("#cdr-table tbody").innerHTML = calls.map((c) => `<tr>
+    <td>${c.caller || "?"}</td><td>${c.called || "?"}</td>
+    <td>${c.setup_time || ""}</td>
+    <td>${fmtDur(c.duration_sec)}</td>
+    <td>${c.answered ? "answered" : "no answer"}</td>
+    <td>${c.billable_minutes}</td>
+    <td>$${c.charge.toFixed(2)}</td>
+    <td>${c.ports.join(" ")}</td>
+  </tr>`).join("") || `<tr><td colspan="8">no calls collected yet — hit &#8595; Pull call logs now</td></tr>`;
+}
+$("#cdr-hide-unanswered").addEventListener("change", renderCdrTable);
+$("#cdr-poll").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/cdr/poll", { body: {} });
+    toast(`pulled call history — ${r.new_legs} new leg(s)`);
+    await loadBilling();
+  })
+);
+$("#cdr-clear").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if (!confirm("Clear all collected billing records?")) return;
+    await api("/api/cdr/clear", { body: {} });
+    await loadBilling();
+  })
+);
+$("#bill-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/settings", { body: {
+      billing: { rate_per_minute: Number($("#bill-rate").value) || 0,
+                 company: $("#bill-company").value.trim() || "N9TAX TELEPHONE COMPANY",
+                 title: $("#bill-title").value.trim() || "STATEMENT OF CHARGES" },
+      cdr_autopoll: { enabled: $("#cdr-auto").checked,
+                      interval_sec: Number($("#cdr-interval").value) || 60 },
+    }});
+    toast("billing settings saved");
+    await loadBilling();
+  })
+);
+$("#bill-gen").addEventListener("click", () => {
+  const nums = $("#bill-numbers").value.trim();
+  if (!nums) return toast("enter a number or range first", true);
+  window.open("/api/cdr/bill?numbers=" + encodeURIComponent(nums), "_blank");
+});
+$("#active-refresh").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/cdr/active");
+    $("#active-out").textContent = r.output || "(no active calls)";
+  })
+);
+
+// ---------- console ----------
+async function sendConsole() {
+  const cmd = $("#console-input").value.trim();
+  if (!cmd) return;
+  const out = $("#console-out");
+  out.textContent += `\n${$("#console-prompt").textContent} ${cmd}\n`;
+  $("#console-input").value = "";
+  try {
+    const r = await api("/api/command", { body: { command: cmd } });
+    out.textContent += r.output + "\n";
+  } catch (e) {
+    out.textContent += "! " + e.message + "\n";
+  }
+  out.scrollTop = out.scrollHeight;
+}
+$("#console-send").addEventListener("click", sendConsole);
+$("#console-input").addEventListener("keydown", (e) => { if (e.key === "Enter") sendConsole(); });
+
+// ---------- raw config ----------
+async function loadRaw() {
+  $("#raw-config").textContent = await api("/api/config/raw");
+}
+
+// ---------- ethernet (router) ----------
+async function loadEthernet() {
+  const d = await api("/api/ethernet");
+  ETH_IFACES = d.interfaces;
+  const rows = ETH_IFACES.map((i) => {
+    const ip = i.ip ? `${i.ip.address}${i.ip.mask ? " " + i.ip.mask : ""}`
+      : i.ip_unnumbered ? `unnumbered ${i.ip_unnumbered}` : "";
+    const link = i.shutdown ? "admin down" : (i.oper || "");
+    return `<tr>
+      <td>${i.name}</td><td>${ip}</td>
+      <td>${i.dot1q ? i.dot1q + (i.dot1q_native ? " (native)" : "") : ""}</td>
+      <td>${i.description || ""}</td>
+      <td>${link}</td>
+      <td>
+        <button class="small" data-ethedit="${i.name}">edit</button>
+        ${i.is_subif ? `<button class="small danger" data-ethdel="${i.name}">del</button>` : ""}
+      </td></tr>`;
+  }).join("");
+  $("#eth-table tbody").innerHTML = rows || `<tr><td colspan="6">none</td></tr>`;
+  $$("#eth-table [data-ethedit]").forEach((b) =>
+    b.addEventListener("click", () =>
+      openIfaceEditor(ETH_IFACES.find((i) => i.name === b.dataset.ethedit))));
+  $$("#eth-table [data-ethdel]").forEach((b) =>
+    b.addEventListener("click", () => deleteSubif(b.dataset.ethdel)));
+  const parents = ETH_IFACES.filter((i) =>
+    !i.is_subif && /^(Gigabit|Fast)?Ethernet/i.test(i.name));
+  $("#sub-parent").innerHTML = parents.map((i) => `<option>${i.name}</option>`).join("");
+}
+
+function subifFromForm() {
+  return {
+    action: "subif_create",
+    parent: $("#sub-parent").value,
+    vlan: Number($("#sub-vlan").value),
+    ip: $("#sub-ip").value.trim(),
+    mask: $("#sub-mask").value.trim() || "255.255.255.0",
+    description: $("#sub-desc").value.trim(),
+    native: $("#sub-native").checked,
+  };
+}
+$("#sub-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/ethernet/preview", { body: subifFromForm() });
+    $("#eth-preview-out").hidden = false;
+    $("#eth-preview-out").textContent = r.commands.join("\n");
+  })
+);
+$("#sub-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/ethernet/apply", { body: subifFromForm() });
+    $("#eth-preview-out").hidden = false;
+    $("#eth-preview-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length
+        ? "ERRORS:\n" + r.errors.map((x) => x.command + "\n  " + x.output).join("\n")
+        : "✓ created");
+    toast(r.errors.length ? "applied with errors" : "subinterface created", !!r.errors.length);
+    await loadEthernet();
+  })
+);
+async function deleteSubif(name) {
+  if (!confirm(`Delete subinterface ${name}?`)) return;
+  try {
+    await api("/api/ethernet/apply", { body: { action: "subif_delete", name } });
+    toast(`${name} removed`);
+    await loadEthernet();
+  } catch (e) { toast(e.message, true); }
+}
+function openIfaceEditor(i) {
+  EDITING_IFACE = i;
+  $("#eth-editor").hidden = false;
+  $("#eth-editor-title").textContent = "Edit " + i.name;
+  $("#ei-ip").value = i.ip && i.ip.address !== "dhcp" ? i.ip.address : "";
+  $("#ei-mask").value = i.ip ? i.ip.mask || "" : "";
+  $("#ei-clearip").checked = false;
+  $("#ei-desc").value = i.description || "";
+  $("#ei-shut").checked = !!i.shutdown;
+  $("#eth-editor").scrollIntoView({ behavior: "smooth" });
+}
+$("#ei-cancel").addEventListener("click", () => ($("#eth-editor").hidden = true));
+$("#ei-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const op = {
+      action: "iface_update", name: EDITING_IFACE.name,
+      description: $("#ei-desc").value.trim(),
+      shutdown: $("#ei-shut").checked,
+    };
+    if ($("#ei-clearip").checked) op.clear_ip = true;
+    else if ($("#ei-ip").value.trim()) {
+      op.ip = $("#ei-ip").value.trim();
+      op.mask = $("#ei-mask").value.trim() || "255.255.255.0";
+    }
+    const r = await api("/api/ethernet/apply", { body: op });
+    toast(r.errors.length ? "applied with errors" : "interface updated", !!r.errors.length);
+    $("#eth-editor").hidden = true;
+    await loadEthernet();
+  })
+);
+
+// ---------- switch ports ----------
+function swRow(p, idx) {
+  const dot = { connected: "🟢", notconnect: "⚪", disabled: "🔴",
+                "err-disabled": "🟠" }[p.status] || "⚪";
+  const isAccess = /^\d+$/.test(p.vlan);
+  const poeSel = p.poe_admin !== undefined ? `
+    <select data-swf="poe" data-idx="${idx}">
+      <option value="" ${!p.poe_admin ? "selected" : ""}></option>
+      <option ${p.poe_admin === "auto" ? "selected" : ""}>auto</option>
+      <option ${p.poe_admin === "never" ? "selected" : ""}>never</option>
+      <option ${p.poe_admin === "static" ? "selected" : ""}>static</option>
+    </select>` : "—";
+  return `<tr data-port="${p.port}">
+    <td title="${p.status}">${dot}</td>
+    <td>${p.port}</td>
+    <td>${p.status}${p.poe_oper === "on" ? " ⚡" : ""}</td>
+    <td><input data-swf="description" data-idx="${idx}" value="${(p.name || "").replace(/"/g, "&quot;")}" style="width:11em"></td>
+    <td><input data-swf="vlan" data-idx="${idx}" value="${isAccess ? p.vlan : p.vlan}" style="width:5em" ${isAccess ? "" : "title='trunk/routed port — entering a number converts it to access mode'"}></td>
+    <td>${poeSel}</td>
+    <td>${p.poe_power !== undefined ? p.poe_power.toFixed(1) + "W" : ""}</td>
+    <td>${p.poe_device && p.poe_device !== "n/a" ? p.poe_device : ""}</td>
+    <td><input type="checkbox" data-swf="enabled" data-idx="${idx}" ${p.status !== "disabled" ? "checked" : ""}></td>
+    <td><button class="small accent" data-swapply="${idx}">apply</button></td>
+  </tr>`;
+}
+
+async function loadSwitch() {
+  const d = await api("/api/switch/overview");
+  SW_PORTS = d.ports;
+  renderSwitchTable();
+  $("#swvlan-table tbody").innerHTML = d.vlans.map((v) => `<tr>
+    <td>${v.id}</td><td>${v.name}</td><td>${v.status}</td>
+    <td>${v.id > 1 && v.id < 1002 ? `<button class="small danger" data-vlandel="${v.id}">del</button>` : ""}</td>
+  </tr>`).join("") || `<tr><td colspan="4">no vlans</td></tr>`;
+  $$("#swvlan-table [data-vlandel]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      if (!confirm(`Delete VLAN ${b.dataset.vlandel}?`)) return;
+      try {
+        await api("/api/switch/vlan", { body: { id: Number(b.dataset.vlandel), delete: true } });
+        toast("VLAN deleted");
+        await loadSwitch();
+      } catch (e) { toast(e.message, true); }
+    }));
+}
+
+function renderSwitchTable() {
+  const f = $("#sw-filter").value.toLowerCase();
+  const rows = SW_PORTS
+    .map((p, idx) => ({ p, idx }))
+    .filter(({ p }) => !f || JSON.stringify(p).toLowerCase().includes(f))
+    .map(({ p, idx }) => swRow(p, idx)).join("");
+  $("#sw-table tbody").innerHTML = rows ||
+    `<tr><td colspan="10">no ports — is the switch connected? (check Devices tab)</td></tr>`;
+  $$("#sw-table [data-swapply]").forEach((b) =>
+    b.addEventListener("click", () => applySwitchPort(Number(b.dataset.swapply), b)));
+}
+$("#sw-filter").addEventListener("input", renderSwitchTable);
+$("#sw-refresh").addEventListener("click", (e) => busy(e.target, loadSwitch));
+
+async function applySwitchPort(idx, btn) {
+  const p = SW_PORTS[idx];
+  const row = $(`#sw-table tr[data-port="${p.port}"]`);
+  const get = (f) => row.querySelector(`[data-swf="${f}"]`);
+  const set = {};
+  const desc = get("description").value.trim();
+  if (desc !== (p.name || "")) set.description = desc;
+  const vlan = get("vlan").value.trim();
+  if (vlan && vlan !== String(p.vlan) && /^\d+$/.test(vlan)) set.vlan = Number(vlan);
+  const poeEl = get("poe");
+  if (poeEl && poeEl.value && poeEl.value !== p.poe_admin) set.poe = poeEl.value;
+  const enabled = get("enabled").checked;
+  if (enabled !== (p.status !== "disabled")) set.enabled = enabled;
+  if (!Object.keys(set).length) return toast("no changes on " + p.port);
+  await busy(btn, async () => {
+    const r = await api("/api/switch/port", { body: { port: p.port, set } });
+    toast(r.errors.length
+      ? p.port + ": errors — " + r.errors.map((x) => x.output).join("; ")
+      : p.port + " updated", !!r.errors.length);
+    await loadSwitch();
+  });
+}
+
+$("#swvlan-add").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const id = Number($("#swvlan-id").value);
+    if (!id) return toast("enter a VLAN id", true);
+    const r = await api("/api/switch/vlan", { body: { id, name: $("#swvlan-name").value.trim() || null } });
+    toast(r.errors.length ? "errors creating VLAN" : "VLAN " + id + " created", !!r.errors.length);
+    await loadSwitch();
+  })
+);
+
+// ---------- OSPF ----------
+let OSPF_PROCS = [], OSPF_IFACES = [], OSPF_NETS = [], OSPF_SELECTED = null;
+
+function cidrToWildcard(prefix) {
+  const p = Number(prefix);
+  if (!(p >= 0 && p <= 32)) return null;
+  const mask = p === 0 ? 0 : (0xffffffff << (32 - p)) >>> 0;
+  const wc = (~mask) >>> 0;
+  return [24, 16, 8, 0].map((s) => (wc >>> s) & 255).join(".");
+}
+
+function ospfNetRow(n, idx) {
+  const div = document.createElement("div");
+  div.className = "alloc";
+  div.innerHTML = `
+    <label>Network <input data-of="network" value="${n.network || ""}" placeholder="172.24.9.0/24" style="width:11em"></label>
+    <label>Wildcard <input data-of="wildcard" value="${n.wildcard || ""}" placeholder="0.0.0.255" style="width:9em"></label>
+    <label>Area <input data-of="area" value="${n.area ?? "0"}" style="width:5em"></label>
+    <button class="del danger small">remove</button>`;
+  div.querySelectorAll("[data-of]").forEach((inp) =>
+    inp.addEventListener("input", () => {
+      n[inp.dataset.of] = inp.value.trim();
+      if (inp.dataset.of === "network" && n.network.includes("/")) {
+        const [addr, plen] = n.network.split("/");
+        const wc = cidrToWildcard(plen);
+        if (wc) {
+          n.network = addr;
+          n.wildcard = wc;
+          inp.value = addr;
+          div.querySelector('[data-of="wildcard"]').value = wc;
+        }
+      }
+    }));
+  div.querySelector(".del").addEventListener("click", () => {
+    OSPF_NETS.splice(idx, 1);
+    renderOspfNets();
+  });
+  return div;
+}
+function renderOspfNets() {
+  const box = $("#ospf-nets");
+  box.innerHTML = "";
+  OSPF_NETS.forEach((n, i) => box.appendChild(ospfNetRow(n, i)));
+  if (!OSPF_NETS.length)
+    box.innerHTML = `<p class="hint">no networks — OSPF won't run on any interface</p>`;
+}
+$("#ospf-net-add").addEventListener("click", () => {
+  OSPF_NETS.push({ network: "", wildcard: "", area: "0" });
+  renderOspfNets();
+});
+
+function renderOspfIfaces(proc) {
+  const passiveSet = new Set(proc?.passive_interfaces || []);
+  const activeSet = new Set(proc?.no_passive_interfaces || []);
+  const passiveDef = !!proc?.passive_default;
+  $("#ospf-ifaces").innerHTML = OSPF_IFACES.map((name) => {
+    const passive = passiveDef ? !activeSet.has(name) : passiveSet.has(name);
+    return `<label class="checkbox"><input type="checkbox" data-ospfif="${name}"
+      ${passive ? "checked" : ""}> ${name} <span class="hint" style="margin:0">passive</span></label>`;
+  }).join("");
+}
+
+function fillOspfForm(proc) {
+  OSPF_SELECTED = proc ? proc.process_id : null;
+  $("#ospf-pid").value = proc ? proc.process_id : nextOspfPid();
+  $("#ospf-pid").disabled = !!proc;
+  $("#ospf-rid").value = proc?.router_id || "";
+  $("#ospf-passive-def").checked = !!proc?.passive_default;
+  OSPF_NETS = (proc?.networks || []).map((n) => ({ ...n }));
+  renderOspfNets();
+  renderOspfIfaces(proc);
+  const red = Object.fromEntries((proc?.redistribute || []).map((r) => [r.split(" ")[0], r]));
+  $("#ospf-red-conn").checked = "connected" in red;
+  $("#ospf-red-static").checked = "static" in red;
+  $("#ospf-definfo").checked = proc ? proc.default_information !== null : false;
+  $("#ospf-definfo-always").checked = !!(proc?.default_information || "").includes("always");
+  $("#ospf-preview-out").hidden = true;
+}
+function nextOspfPid() {
+  const used = new Set(OSPF_PROCS.map((p) => p.process_id));
+  let pid = 1;
+  while (used.has(pid)) pid++;
+  return pid;
+}
+
+async function loadOspf() {
+  const d = await api("/api/ospf");
+  OSPF_PROCS = d.processes;
+  OSPF_IFACES = d.interfaces;
+  const sel = $("#ospf-proc-select");
+  sel.innerHTML = OSPF_PROCS.map((p) =>
+    `<option value="${p.process_id}">router ospf ${p.process_id}</option>`).join("") +
+    `<option value="__new__">+ new process</option>`;
+  const keep = OSPF_PROCS.find((p) => p.process_id === OSPF_SELECTED);
+  const proc = keep || OSPF_PROCS[0] || null;
+  sel.value = proc ? String(proc.process_id) : "__new__";
+  fillOspfForm(proc);
+}
+$("#ospf-proc-select").addEventListener("change", (e) => {
+  fillOspfForm(e.target.value === "__new__"
+    ? null : OSPF_PROCS.find((p) => String(p.process_id) === e.target.value));
+});
+
+function ospfDesired() {
+  const passiveDef = $("#ospf-passive-def").checked;
+  const passiveBoxes = $$("#ospf-ifaces [data-ospfif]");
+  const desired = {
+    process_id: Number($("#ospf-pid").value),
+    router_id: $("#ospf-rid").value.trim(),
+    networks: OSPF_NETS.filter((n) => n.network),
+    passive_default: passiveDef,
+    passive_interfaces: [], no_passive_interfaces: [],
+    redistribute_connected: { enabled: $("#ospf-red-conn").checked, subnets: true },
+    redistribute_static: { enabled: $("#ospf-red-static").checked, subnets: true },
+    default_information: { enabled: $("#ospf-definfo").checked,
+                           always: $("#ospf-definfo-always").checked },
+  };
+  for (const b of passiveBoxes) {
+    const name = b.dataset.ospfif;
+    if (passiveDef && !b.checked) desired.no_passive_interfaces.push(name);
+    if (!passiveDef && b.checked) desired.passive_interfaces.push(name);
+  }
+  return desired;
+}
+
+$("#ospf-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/ospf/preview", { body: ospfDesired() });
+    const out = $("#ospf-preview-out");
+    out.hidden = false;
+    out.textContent =
+      (r.warnings.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "") +
+      r.commands.join("\n");
+  })
+);
+$("#ospf-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/ospf/apply", { body: ospfDesired() });
+    await loadOspf();
+    const out = $("#ospf-preview-out");
+    out.hidden = false;
+    out.textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length
+        ? "ERRORS — the router rejected these commands:\n" +
+          r.errors.map((x) => "  " + x.command + "\n    " + x.output).join("\n")
+        : "✓ applied cleanly" +
+          (r.warnings.length ? "\n! " + r.warnings.join("\n! ") : ""));
+    toast(r.errors.length ? "applied with errors — details below" : "OSPF applied",
+          !!r.errors.length);
+  })
+);
+$("#ospf-delete").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const pid = Number($("#ospf-pid").value);
+    if (!OSPF_PROCS.some((p) => p.process_id === pid))
+      return toast("process " + pid + " doesn't exist on the router", true);
+    if (!confirm(`Remove router ospf ${pid} entirely?`)) return;
+    const r = await api("/api/ospf/apply", { body: { process_id: pid, delete: true } });
+    toast(r.errors.length ? "errors removing process" : "OSPF process removed",
+          !!r.errors.length);
+    await loadOspf();
+  })
+);
+$("#ospf-status-btn").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/ospf/status");
+    $("#ospf-status-out").textContent =
+      "── show ip ospf neighbor ──\n" + (r.neighbors || "(none)") +
+      "\n\n── show ip ospf interface brief ──\n" + (r.interfaces || "(none)") +
+      "\n\n── show ip route ospf ──\n" + (r.routes || "(none)");
+  })
+);
+
+// ---------- devices settings ----------
+let DEV_EDIT = [];
+function devRow(d, i) {
+  const div = document.createElement("div");
+  div.className = "alloc";
+  div.innerHTML = `
+    <label>Name <input data-df="name" value="${d.name || ""}" style="width:11em"></label>
+    <label>Role <select data-df="role">
+      <option ${d.role === "router" ? "selected" : ""}>router</option>
+      <option ${d.role === "switch" ? "selected" : ""}>switch</option></select></label>
+    <label>Transport <select data-df="transport">
+      <option ${d.transport === "serial" ? "selected" : ""}>serial</option>
+      <option ${d.transport === "telnet" ? "selected" : ""}>telnet</option>
+      <option ${d.transport === "ssh" ? "selected" : ""}>ssh</option></select></label>
+    <label>Serial <input data-df="serial_port" value="${d.serial?.port || ""}" style="width:9em"></label>
+    <label>Baud <select data-df="serial_baud">
+      ${[9600, 19200, 38400, 57600, 115200].map((b) =>
+        `<option ${d.serial?.baud == b ? "selected" : ""}>${b}</option>`).join("")}</select></label>
+    <label>Host (telnet/ssh) <input data-df="telnet_host" value="${d.telnet?.host || ""}" style="width:9em"></label>
+    <label>Username <input data-df="login_username" value="${d.login_username || ""}" placeholder="(ssh)" style="width:6em"></label>
+    <label>Enable pw <input data-df="enable_password" type="password" value="${d.enable_password || ""}" style="width:7em"></label>
+    <label>Login pw <input data-df="login_password" type="password" value="${d.login_password || ""}" style="width:7em"></label>
+    <button class="small" data-devconnect="${i}">connect</button>
+    <button class="del danger small">remove</button>`;
+  div.querySelectorAll("[data-df]").forEach((inp) =>
+    inp.addEventListener("input", () => {
+      const f = inp.dataset.df;
+      if (f === "serial_port") { d.serial = d.serial || {}; d.serial.port = inp.value.trim(); }
+      else if (f === "serial_baud") { d.serial = d.serial || {}; d.serial.baud = Number(inp.value); }
+      else if (f === "telnet_host") { d.telnet = d.telnet || { port: 23 }; d.telnet.host = inp.value.trim(); }
+      else d[f] = inp.value;
+    }));
+  div.querySelector(".del").addEventListener("click", () => {
+    if (DEV_EDIT.length <= 1) return toast("keep at least one device", true);
+    DEV_EDIT.splice(i, 1);
+    renderDevices();
+  });
+  div.querySelector("[data-devconnect]").addEventListener("click", async (ev) =>
+    busy(ev.target, async () => {
+      await saveDevices();
+      const r = await api("/api/connect", { body: { device: d.id, transport: d.transport } });
+      toast(d.name + " connected: " + r.transport);
+      await loadDevices();
+    }));
+  return div;
+}
+function renderDevices() {
+  const list = $("#dev-list");
+  list.innerHTML = "";
+  DEV_EDIT.forEach((d, i) => list.appendChild(devRow(d, i)));
+}
+async function loadSettings() {
+  const s = await api("/api/settings");
+  DEV_EDIT = JSON.parse(JSON.stringify(s.devices));
+  renderDevices();
+}
+async function saveDevices() {
+  for (const d of DEV_EDIT)
+    if (!d.id) d.id = (d.name || "device").toLowerCase().replace(/[^a-z0-9]+/g, "-")
+      + "-" + Math.random().toString(36).slice(2, 6);
+  await api("/api/settings", { body: { devices: DEV_EDIT } });
+}
+$("#dev-add").addEventListener("click", () => {
+  DEV_EDIT.push({ id: "", name: "new device", role: "switch", transport: "serial",
+    serial: { port: "/dev/ttyUSB0", baud: 9600 },
+    telnet: { host: "172.24.9.2", port: 23 },
+    enable_password: "cisco", login_password: "cisco", login_username: "" });
+  renderDevices();
+});
+$("#dev-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await saveDevices();
+    toast("devices saved");
+    await loadDevices();
+    await loadSettings();
+  })
+);
+
+// ---------- boot ----------
+const TAB_LOADERS = {
+  dashboard: async () => { await loadState(); loadExtGrid().catch(() => {}); },
+  t1: loadT1,
+  ethernet: loadEthernet,
+  ospf: loadOspf,
+  routing: loadPeers,
+  phones: loadPhones,
+  ports: loadPorts,
+  ivr: loadIvr,
+  switch: loadSwitch,
+  security: loadSecurity,
+  billing: loadBilling,
+  config: loadRaw,
+  settings: loadSettings,
+};
+
+(async () => {
+  try {
+    await loadDevices();
+    await loadState();
+    loadExtGrid().catch(() => {});
+  } catch (e) { toast(e.message, true); }
+  setInterval(() => loadState().catch(() => {}), 30000);
+  extTimer = setInterval(extTick, 3000);
+})();
