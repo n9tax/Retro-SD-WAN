@@ -1412,6 +1412,19 @@ def api_security_webapp():
     return jsonify({"ok": True, "changed": changed})
 
 
+@app.route("/api/dsp")
+def api_dsp():
+    """Installed PVDM modules + voice cards (inventory) and per-slot DSP
+    group utilization."""
+    dev = req_device("router")
+    sess = hub.session(dev)
+    modules = phonesmod.parse_inventory_voice(
+        sess.run("show inventory", timeout=60))
+    groups = phonesmod.parse_dsp_groups(
+        sess.run("show voice dsp group all", timeout=60))
+    return jsonify({"modules": modules, "groups": groups})
+
+
 @app.route("/api/voiceports/plar", methods=["POST"])
 def api_voiceports_plar():
     dev = req_device("router")

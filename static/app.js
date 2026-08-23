@@ -799,6 +799,33 @@ async function loadPorts() {
     b.addEventListener("click", () => setPlar(b.dataset.plarclear, true, b)));
   vpCount();
 }
+async function loadDsp() {
+  const out = $("#dsp-out");
+  out.textContent = "loading…";
+  const d = await api("/api/dsp");
+  const dsps = d.modules.filter((m) => m.kind === "dsp");
+  const cards = d.modules.filter((m) => m.kind === "voice");
+  const modRow = (m) => `<tr><td>${m.pid}</td><td>${m.descr}</td>
+    <td class="hint">${m.name.replace(/ on Slot/i, " — slot").replace(/ SubSlot /i, "/")}</td>
+    <td class="hint">${m.sn}</td></tr>`;
+  const grpRow = (g) => {
+    const pct = g.credits_max ? Math.round(100 * g.credits_used / g.credits_max) : 0;
+    const bad = g.up < g.dsps;
+    return `<tr${bad ? ' style="color:#ff3b30"' : ""}>
+      <td>slot ${g.slot}</td><td>${g.up}/${g.dsps} DSPs up</td>
+      <td>${g.credits_used}/${g.credits_max} credits (${pct}%)</td>
+      <td>${g.voice_ch} voice + ${g.sig_ch} signaling ch</td></tr>`;
+  };
+  out.innerHTML = `
+    <table><thead><tr><th>Module</th><th>Description</th><th>Location</th><th>Serial</th></tr></thead>
+      <tbody>${dsps.map(modRow).join("") || `<tr><td colspan="4" style="color:#ff3b30">
+        NO PVDM MODULES — voice calls will have no media</td></tr>`}</tbody></table>
+    <table style="margin-top:8px"><thead><tr><th>DSP farm</th><th>State</th><th>Usage</th><th>Channels in use</th></tr></thead>
+      <tbody>${d.groups.map(grpRow).join("") || `<tr><td colspan="4">no DSP groups reported</td></tr>`}</tbody></table>
+    ${cards.length ? `<p class="hint" style="margin-top:6px">Voice hardware: ${cards.map((c) => c.pid).join(", ")}</p>` : ""}`;
+}
+$("#dsp-refresh").addEventListener("click", (e) => busy(e.target, loadDsp));
+
 async function setPlar(port, clear, btn) {
   const row = $(`#vp-table tr[data-vport="${port}"]`);
   const number = row.querySelector(".vp-plar").value.trim();
@@ -2109,7 +2136,8 @@ const TAB_LOADERS = {
   ospf: loadOspf,
   routing: loadPeers,
   phones: loadPhones,
-  ports: loadPorts,
+  ports: async () => { await loadPorts(); loadDsp().catch(() => {
+    $("#dsp-out").textContent = "couldn't read DSP info"; }); },
   ivr: loadIvr,
   switch: loadSwitch,
   security: loadSecurity,

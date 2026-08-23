@@ -733,3 +733,58 @@ def generate_bulk_numbers(parsed, ports, start_number, label_prefix=""):
             cmds.append("exit")
         number += 1
     return cmds, notes
+
+
+# ---------------- DSP / PVDM resources ----------------
+
+def parse_inventory_voice(text):
+    """`show inventory` -> installed PVDM modules and voice cards:
+    [{name, descr, pid, sn, kind: 'dsp'|'voice'}]."""
+    mods = []
+    for block in re.split(r"\n\s*\n", text.replace("\r", "")):
+        m = re.search(r'NAME:\s*"([^"]*)",\s*DESCR:\s*"([^"]*)"', block)
+        p = re.search(r"PID:\s*([^\s,]+)", block)
+        s = re.search(r"SN:\s*(\S+)", block)
+        if not (m and p):
+            continue
+        pid = p.group(1)
+        blob = m.group(1) + " " + m.group(2) + " " + pid
+        if "PVDM" in blob:
+            kind = "dsp"
+        elif re.search(r"\bVIC|\bVWIC|voice|FXS|FXO|Modem Card", blob, re.I):
+            kind = "voice"
+        else:
+            continue
+        mods.append({"name": m.group(1), "descr": m.group(2), "pid": pid,
+                     "sn": s.group(1) if s else "", "kind": kind})
+    return mods
+
+
+def parse_dsp_groups(text):
+    """`show voice dsp group all` -> per-slot rollup:
+    [{slot, dsps, up, credits_max, credits_used, voice_ch, sig_ch}]."""
+    slots, cur = [], None
+    for line in text.replace("\r", "").splitlines():
+        s = line.strip()
+        m = re.match(r"DSP groups on slot (\d+)", s)
+        if m:
+            cur = {"slot": int(m.group(1)), "dsps": 0, "up": 0,
+                   "credits_max": 0, "credits_used": 0,
+                   "voice_ch": 0, "sig_ch": 0}
+            slots.append(cur)
+            continue
+        if cur is None:
+            continue
+        if re.match(r"dsp \d+:", s):
+            cur["dsps"] += 1
+        elif re.match(r"State:\s*UP", s):
+            cur["up"] += 1
+        else:
+            for key, pat in (("credits_max", r"Max credits:\s*(\d+)"),
+                             ("credits_used", r"Credits used:\s*(\d+)"),
+                             ("voice_ch", r"Voice channels allocated:\s*(\d+)"),
+                             ("sig_ch", r"Signaling channels allocated:\s*(\d+)")):
+                m = re.match(pat, s)
+                if m:
+                    cur[key] += int(m.group(1))
+    return slots
