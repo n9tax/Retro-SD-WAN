@@ -76,6 +76,36 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - SPA5xx: no XML attributes in flat profile, no option 150 (SPCP bait),
   resync via http://IP/admin/resync. VVX: local dir wins until
   "Reset Local Configuration" (admin 456).
+- Cisco 88xx/78xx: CME 7.1 predates them (no `type 8841`, `create
+  profile` won't write them a cnf.xml), so it's a plain MAC-identified
+  `voice register pool` and the app hand-builds the CUCM device config —
+  `SEP<MACUPPER>.cnf.xml` on flash + shared `dialplan88.xml`.
+  `<dialTemplate>` goes at device level, AFTER `</sipProfile>`; `proxy`
+  is the literal keyword USECALLMANAGER; transportLayerProtocol 1=TCP
+  3=TLS 4=UDP; versionStamp is a content hash so a re-push doesn't reboot
+  the phone. Schema reference: usecallmanager.nz. Ex-CUCM units ignore
+  everything until factory reset (locked ITL); the TFTP misses for
+  `.sgn`/CTL/ITL names are normal.
+- Cisco 79xx: the one family CME 7.1 knows natively, but only on SCCP
+  (`ephone` + `type 7960` + `create cnf-files` — CME writes the phone's
+  config in system:/its/, the app generates NOTHING for those MACs, and
+  never a `flash:SEP<mac>.cnf.xml` that would shadow it). On SIP instead:
+  79x1 and later share the 88xx cnf.xml path; 7940/7960 take the older
+  `SIPDefault.cnf` + `SIP<MACUPPER>.cnf` (lowercase `.cnf`) key:value
+  pair, where `proxy_register: 1` is what makes them register at all. No
+  firmware hosting here, so an SCCP phone can't be converted to SIP.
+- TWO dial-rule dialects, deliberately in different files: 78xx/88xx/79x1
+  want `dialplan88.xml` (root `<dialTemplate>`, TEMPLATE uppercase,
+  attributes lowercase); 7940/7960 ask for `dialplan.xml` on their own
+  (root `<DIALTEMPLATE>`, `MATCH`/`Timeout` capitalised). Feeding either
+  family the other dialect silently loses the dial rules.
+- Phone family per MAC has nowhere to live on the router, so it's
+  `phones.models` in config.json ("auto" = write every Cisco spelling).
+  `phones.firmware_load` is a string or a per-model dict — an empty one
+  means "leave the phone's load alone" (naming a load that isn't on flash
+  = upgrade loop; same trap as `image_version` on a 7960). Option 150 is
+  an opt-in toggle (88xx/79xx want it, factory-fresh SPA5xx dies on it) —
+  otherwise set TFTP Server 1 on the phone by hand.
 - Session layer: hostname-anchored prompts, Ctrl-U kill-line prefix,
   auto-answers [confirm]/[yes/no], skips async syslog lines. SSH is system
   OpenSSH on a 100x500 pty with legacy kex/hostkey algos for old IOS;

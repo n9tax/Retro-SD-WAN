@@ -1,11 +1,40 @@
 """IP phone provisioning (CME-SIP) and live extension status.
 
-Both target phone families (Cisco SPA5xx, Polycom VVX) are SIP, so they
-register to the router's CME SIP registrar via `voice register` config.
-Phone-side bootstrap files (SPA flat-profile XML, Polycom UCS cfg) are
-generated here, pushed into router flash over HTTP, and served to the
-phones by the router's own TFTP server (DHCP options 150/66).
+Every phone family here is SIP, so they all register to the router's CME
+SIP registrar via `voice register` config; only the bootstrap file the
+phone fetches differs by family:
+
+  Cisco SPA5xx           spa<mac>.cfg          flat-profile XML
+  Polycom VVX            <mac>-reg.cfg         UCS XML
+  Cisco 88xx/78xx and    SEP<MAC>.cnf.xml      CUCM-style device config
+  79x1/79x2/797x SIP                           + shared dialplan88.xml
+  Cisco 7940/7960 SIP    SIP<MAC>.cnf          key:value text config
+                         SIPDefault.cnf        + shared dialplan.xml
+  Cisco 88xx/78xx MPP    mpp<mac>.xml          flat-profile XML
+  Cisco 79xx on SCCP     (none)                CME writes its own cnf
+
+Files are generated here, pushed into router flash over HTTP, and served
+to the phones by the router's own TFTP server (DHCP options 150/66).
+
+The 88xx/78xx are ex-CUCM phones CME 7.1 has never heard of (no `type
+8841` in a voice register pool, and `create profile` won't write them a
+cnf.xml), so the app hand-builds the CUCM device config they expect and
+serves it from flash like every other bootstrap file. On the router side
+such a pool is just a plain MAC-identified SIP pool.
+
+79xx phones are the one family CME 7.1 *does* know natively, but only
+over SCCP (`ephone` + `type 7960` + `create cnf-files`, which generates
+the phone's config in system:/its/ — nothing for us to write). Running
+them on SIP instead is supported here too: 79x1 and later share the 88xx
+cnf.xml mechanism, while the 7940/7960 predate it and take the old
+key:value SIPDefault.cnf / SIP<MAC>.cnf pair. Both flavours need the SIP
+firmware load already on the phone; converting an SCCP phone to SIP
+means hosting that firmware, which this app does not do.
+
+The two dial-rule dialects are NOT interchangeable and deliberately live
+in different files (see dialplan_xml / dialplan_79xx_xml).
 """
+import hashlib
 import re
 
 from .generate import ValidationError
@@ -28,8 +57,16 @@ def mac_flat(mac):
 
 # ---------------- CME global setup ----------------
 
-def generate_cme_setup(source_ip, max_pool=42, max_dn=100, dhcp_pool="LAN"):
-    """Commands to turn on the CME SIP registrar and phone provisioning."""
+def generate_cme_setup(source_ip, max_pool=42, max_dn=100, dhcp_pool="LAN",
+                       option_150=False):
+    """Commands to turn on the CME SIP registrar and phone provisioning.
+
+    option_150 hands the TFTP server address out the Cisco-proprietary way
+    that 88xx/79xx phones look for first. It is OFF by default because a
+    factory-fresh SPA5xx that sees option 150 flips to SPCP before it ever
+    reads a profile from us (see below) — enable it only on a show LAN
+    without factory-state SPA phones, or set TFTP Server 1 by hand on the
+    88xx (Applications > Admin Settings > Network Setup > IPv4) instead."""
     return [
         "voice service voip",
         " sip",
@@ -45,10 +82,11 @@ def generate_cme_setup(source_ip, max_pool=42, max_dn=100, dhcp_pool="LAN"):
         " timeouts interdigit 8",
         "exit",
         f"ip dhcp pool {dhcp_pool}",
-        # NO option 150 here on purpose: its presence makes SPA5xx phones
-        # auto-detect "CME" and flip to SPCP/skinny mode, which CME 7.1
-        # rejects (StationSPCPRegisterTokenReject). SIP phones use 66/160.
-        f" no option 150",
+        # option 150 is normally left OFF on purpose: its presence makes
+        # SPA5xx phones auto-detect "CME" and flip to SPCP/skinny mode,
+        # which CME 7.1 rejects (StationSPCPRegisterTokenReject). SIP
+        # phones are happy with 66/160.
+        (f" option 150 ip {source_ip}" if option_150 else " no option 150"),
         f" option 66 ip {source_ip}",
         # Polycom UC software checks custom option 160 (ASCII URL) first
         f" option 160 ascii tftp://{source_ip}",
@@ -287,11 +325,379 @@ def polycom_directory(entries):
 
 
 def vendor_for_mac(mac):
-    """Rough vendor guess from OUI for the two families we care about."""
+    """Rough vendor guess from OUI. Cisco ships SPA5xx, 88xx enterprise and
+    88xx MPP phones under the same OUIs, so anything not obviously Polycom
+    is just "cisco" — which of the Cisco bootstrap files a phone gets is
+    decided by its stored model (see PHONE_MODELS), not by its MAC."""
     flat = mac_flat(mac)
     if flat.startswith(("0004f2", "64167f")):
         return "polycom"
-    return "cisco-spa"
+    return "cisco"
+
+
+# ---------------- Cisco 88xx / 78xx (enterprise firmware) ----------------
+
+# What model a provisioned MAC is, which decides which bootstrap files get
+# generated for it. "auto" writes every Cisco spelling (harmless: a phone
+# only ever fetches the one name it asks for) and is the safe default.
+PHONE_MODELS = {
+    "auto": "auto — write every Cisco file name",
+    "spa5xx": "Cisco SPA5xx (SIP)",
+    "cisco88xx": "Cisco 88xx / 78xx (enterprise firmware)",
+    "cisco88xx-mpp": "Cisco 88xx / 78xx (MPP / 3PCC firmware)",
+    "cisco79xx": "Cisco 79x1 / 79x2 / 797x (SIP firmware)",
+    "cisco7960": "Cisco 7940 / 7960 (SIP firmware)",
+    "cisco79xx-sccp": "Cisco 79xx on SCCP (CME writes the config)",
+    "polycom": "Polycom VVX",
+}
+
+# families that boot from a CUCM-style SEP<MAC>.cnf.xml
+CNF_MODELS = ("cisco88xx", "cisco79xx")
+
+# ephone `type` values CME 7.1 accepts, offered as UI suggestions for SCCP
+# phones. Not a whitelist — the router is the authority, so anything the
+# user types is passed through and IOS gets to reject it.
+SCCP_TYPES = ["7960", "7940", "7941", "7941GE", "7942", "7945", "7961",
+              "7961GE", "7962", "7965", "7970", "7971", "7975", "7911",
+              "7912", "7931", "7906", "7921", "7935", "7936", "ata"]
+
+# CUCM timezone names, keyed by the offset the app stores for phone clocks.
+_CUCM_TZ = {
+    -28800: "Pacific Standard/Daylight Time",
+    -25200: "Mountain Standard/Daylight Time",
+    -21600: "Central Standard/Daylight Time",
+    -18000: "Eastern Standard/Daylight Time",
+    -14400: "Atlantic Standard/Daylight Time",
+    0: "GMT Standard/Daylight Time",
+}
+
+# transportLayerProtocol in a CUCM device config. Omitting it means UDP,
+# but CME's registrar is plain UDP 5060 so it is always written out.
+_CNF_TRANSPORT = {"tcp": 1, "tls": 3, "udp": 4}
+
+
+# Dial rules come in two incompatible dialects, so each gets its own file.
+# The cnf.xml one is named explicitly by <dialTemplate> and can be called
+# anything; "dialplan.xml" is reserved for the 7940/7960, which asks for
+# that name on its own and would choke on the newer dialect.
+DIALPLAN_CNF_FILE = "dialplan88.xml"
+DIALPLAN_79XX_FILE = "dialplan.xml"
+
+
+def sep_filename(mac):
+    """The config file name an enterprise-firmware Cisco phone asks for."""
+    return f"SEP{mac_flat(mac).upper()}.cnf.xml"
+
+
+def cnf_xml(mac, number, label, server_ip, sip_port=5060,
+            gmt_offset_sec=-18000, transport="udp", firmware_load=None,
+            dial_template=DIALPLAN_CNF_FILE, auth_name=None,
+            auth_password=None):
+    """SEP<MAC>.cnf.xml — the CUCM-style device config an 88xx/78xx (or a
+    79x1 and later running a SIP load) fetches over TFTP.
+
+    Kept deliberately small: every element the phone doesn't find here it
+    defaults sensibly, whereas a wrong value is a support call. `proxy`
+    stays the literal USECALLMANAGER keyword, which points the line at the
+    callManagerGroup member above (i.e. at CME).
+
+    Notes for whoever debugs this next:
+      * the phone asks for SEP<MAC>.cnf.xml.sgn first and falls back to the
+        unsigned name after the TFTP error — that error is normal here.
+      * an ex-CUCM phone with a locked ITL/CTL ignores this file entirely
+        until it is factory reset (Settings > Admin > Reset > All).
+      * loadInformation is left out unless a firmware load is configured:
+        naming a load the router doesn't have on flash sends the phone into
+        an upgrade loop.
+    """
+    disp = label or number
+    tp = _CNF_TRANSPORT.get((transport or "udp").lower(), 4)
+    tz = _CUCM_TZ.get(int(gmt_offset_sec), "Eastern Standard/Daylight Time")
+    load = (firmware_load or "").strip()
+    auth_name = (auth_name or number)
+    auth_password = auth_password or ""
+    # the phone re-reads its config when versionStamp changes, so hash the
+    # values that matter instead of stamping a time (a time would make
+    # every push look like a change and reboot the phone for nothing).
+    # CUCM writes a UUID here, so the hash is dressed up as one.
+    h = hashlib.md5(
+        "|".join(str(x) for x in (mac_flat(mac), number, disp, server_ip,
+                                  sip_port, tp, tz, load, dial_template,
+                                  auth_name, auth_password)).encode()
+    ).hexdigest()
+    stamp = f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        "<device>",
+        " <fullConfig>true</fullConfig>",
+        " <deviceProtocol>SIP</deviceProtocol>",
+        " <devicePool>",
+        "  <dateTimeSetting>",
+        "   <dateTemplate>M/D/Ya</dateTemplate>",
+        f"   <timeZone>{_x(tz)}</timeZone>",
+        "   <ntps>",
+        f"    <ntp><name>{_x(server_ip)}</name>"
+        "<ntpMode>Unicast</ntpMode></ntp>",
+        "   </ntps>",
+        "  </dateTimeSetting>",
+        "  <callManagerGroup>",
+        "   <members>",
+        '    <member priority="0">',
+        "     <callManager>",
+        "      <ports>",
+        f"       <sipPort>{int(sip_port)}</sipPort>",
+        "       <securedSipPort>5061</securedSipPort>",
+        "      </ports>",
+        f"      <processNodeName>{_x(server_ip)}</processNodeName>",
+        "     </callManager>",
+        "    </member>",
+        "   </members>",
+        "  </callManagerGroup>",
+        " </devicePool>",
+        " <sipProfile>",
+        "  <sipProxies>",
+        "   <registerWithProxy>true</registerWithProxy>",
+        "  </sipProxies>",
+        "  <sipStack>",
+        "   <timerRegisterExpires>3600</timerRegisterExpires>",
+        "   <remotePartyID>true</remotePartyID>",
+        "  </sipStack>",
+        "  <sipLines>",
+        '   <line button="1" lineIndex="1">',
+        "    <featureID>9</featureID>",          # 9 = a plain SIP line
+        f"    <featureLabel>{_x(number)}</featureLabel>",
+        "    <proxy>USECALLMANAGER</proxy>",
+        f"    <port>{int(sip_port)}</port>",
+        f"    <name>{_x(number)}</name>",
+        f"    <displayName>{_x(disp)}</displayName>",
+        f"    <contact>{_x(number)}</contact>",
+        f"    <authName>{_x(auth_name)}</authName>",
+        f"    <authPassword>{_x(auth_password)}</authPassword>",
+        "    <sharedLine>false</sharedLine>",
+        "    <maxNumCalls>2</maxNumCalls>",
+        "    <busyTrigger>1</busyTrigger>",
+        "   </line>",
+        "  </sipLines>",
+        f"  <phoneLabel>{_x(disp[:12])}</phoneLabel>",
+        " </sipProfile>",
+    ]
+    if dial_template:
+        # device level, AFTER </sipProfile> — the phone ignores it inside
+        lines.append(f" <dialTemplate>{_x(dial_template)}</dialTemplate>")
+    lines += [
+        f" <transportLayerProtocol>{tp}</transportLayerProtocol>",
+        " <vendorConfig>",
+        "  <webAccess>0</webAccess>",   # CUCM polarity: 0 = enabled
+        " </vendorConfig>",
+        f" <versionStamp>{stamp}</versionStamp>",
+    ]
+    if load:
+        lines.append(f" <loadInformation>{_x(load)}</loadInformation>")
+    lines += ["</device>", ""]
+    return "\n".join(lines)
+
+
+def dialplan_xml(ext_lengths, access_digit=None):
+    """dialplan.xml — dial rules for enterprise-firmware Cisco SIP phones,
+    referenced by <dialTemplate> in each cnf.xml and shared by all of them.
+
+    Without it the phone has no idea when a number is complete and sits on
+    the interdigit timer for ~10s after the last digit, which reads as "the
+    phone is broken" to anyone picking it up at a show.
+
+    Syntax is the 78xx/88xx flavour: root <dialTemplate>, element TEMPLATE
+    uppercase, attributes lowercase. (The old 7940/7960 SIP docs show
+    <DIALTEMPLATE> with MATCH/Timeout capitalised — don't copy those here.)
+    Wildcards: '.' one digit, '*' zero or more. timeout is seconds to wait
+    for more digits, 0 = send immediately; the longest match wins, and
+    digits matched by '.' don't count toward length."""
+    rows = ['  <TEMPLATE match="911" timeout="0"/>']
+    for length in sorted({int(n) for n in ext_lengths if int(n) > 0}):
+        rows.append(f'  <TEMPLATE match="{"." * length}" timeout="0"/>')
+    a = str(access_digit or "").strip()
+    if re.match(r"^\d$", a):
+        for n in (11, 10, 7):        # access digit + long distance/local
+            rows.append(f'  <TEMPLATE match="{a}{"." * n}" timeout="0"/>')
+        rows.append(f'  <TEMPLATE match="{a}*" timeout="4"/>')
+    rows.append('  <TEMPLATE match="*" timeout="10"/>')
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<dialTemplate>\n'
+            + "\n".join(rows) + "\n</dialTemplate>\n")
+
+
+def dialplan_79xx_xml(ext_lengths, access_digit=None):
+    """dialplan.xml in the ORIGINAL 7940/7960 dialect: root <DIALTEMPLATE>,
+    attributes MATCH/Timeout capitalised. Same job as dialplan_xml(), and
+    the reason the two live in different files — feeding either dialect to
+    the other family's firmware just loses the dial rules silently."""
+    rows = ['  <TEMPLATE MATCH="911" Timeout="0"/>']
+    for length in sorted({int(n) for n in ext_lengths if int(n) > 0}):
+        rows.append(f'  <TEMPLATE MATCH="{"." * length}" Timeout="0"/>')
+    a = str(access_digit or "").strip()
+    if re.match(r"^\d$", a):
+        for n in (11, 10, 7):
+            rows.append(f'  <TEMPLATE MATCH="{a}{"." * n}" Timeout="0"/>')
+        rows.append(f'  <TEMPLATE MATCH="{a}*" Timeout="4"/>')
+    rows.append('  <TEMPLATE MATCH="*" Timeout="10"/>')
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<DIALTEMPLATE>\n'
+            + "\n".join(rows) + "\n</DIALTEMPLATE>\n")
+
+
+# ---------------- Cisco 7940 / 7960 (SIP firmware) ----------------
+
+# time_zone on these takes a short code, not an offset.
+_79XX_TZ = {-28800: "PST", -25200: "MST", -21600: "CST", -18000: "EST",
+            -14400: "AST", 0: "GMT"}
+
+
+def sip79xx_filename(mac):
+    """SIP<MAC>.cnf — MAC uppercase, extension lowercase (the phone is
+    picky about exactly this, per the 7960 SIP admin guide)."""
+    return f"SIP{mac_flat(mac).upper()}.cnf"
+
+
+def sip79xx_default_cnf(server_ip, gmt_offset_sec=-18000, sip_port=5060,
+                        image_version=None):
+    """SIPDefault.cnf — the settings every 7940/7960 shares.
+
+    Text key:value, one per line. proxy_register:1 is the line that makes
+    the phone actually REGISTER instead of sitting there dark. No
+    image_version unless one is configured: naming a load that isn't on
+    flash puts the phone in an upgrade loop, and naming the wrong one
+    downgrades it out of SIP. dial_template is left out too — the phone
+    asks for dialplan.xml by default, which is exactly what we write."""
+    lines = [
+        "# generated by Cisco Network Manager — do not hand-edit",
+        f'proxy1_address: "{server_ip}"',
+        f"proxy1_port: {int(sip_port)}",
+        "proxy_register: 1",
+        "timer_register_expires: 3600",
+        f'sntp_server: "{server_ip}"',
+        "sntp_mode: unicast",
+        f"time_zone: {_79XX_TZ.get(int(gmt_offset_sec), 'EST')}",
+        "dst_auto_adjust: 1",
+        "preferred_codec: g711ulaw",
+        "dtmf_outofband: avt",
+        "dtmf_avt_payload: 101",
+        "autocomplete: 1",
+        "call_waiting: 1",
+        "telnet_level: 2",          # 2 = enabled+privileged, for debugging
+    ]
+    if (image_version or "").strip():
+        lines.insert(1, f"image_version: {image_version.strip()}")
+    return "\n".join(lines) + "\n"
+
+
+def sip79xx_phone_cnf(number, label, mac=None):
+    """SIP<MAC>.cnf — the per-phone half: which line 1 is.
+    line1_password stays empty because CME is left with `no authenticate
+    register` (the MAC-provisioned phones need it that way)."""
+    disp = label or number
+    return "\n".join([
+        "# generated by Cisco Network Manager — do not hand-edit",
+        f'line1_name: "{number}"',
+        f'line1_authname: "{number}"',
+        'line1_password: ""',
+        f'line1_displayname: "{disp}"',
+        f'line1_shortname: "{number}"',
+        f'phone_label: "{disp[:12]}"',
+        f'phone_prompt: "{number}"',
+    ]) + "\n"
+
+
+def extension_lengths(parsed):
+    """Digit counts of the local numbers a phone can dial, for dial rules."""
+    lengths = set()
+    for d in parsed.get("voice_register_dns", []):
+        if d.get("number") and str(d["number"]).isdigit():
+            lengths.add(len(str(d["number"])))
+    for d in parsed.get("ephone_dns", []):
+        if d.get("number") and str(d["number"]).isdigit():
+            lengths.add(len(str(d["number"])))
+    for p in parsed.get("dial_peers", []):
+        pat = p.get("destination_pattern") or ""
+        if p.get("kind") == "pots" and pat.isdigit():
+            lengths.add(len(pat))
+    return {n for n in lengths if 2 <= n <= 6} or {4}
+
+
+# ---------------- Cisco 88xx / 78xx (MPP / 3PCC firmware) ----------------
+
+# An MPP phone out of the box asks for its model file ("$PSN.xml", and on
+# older loads "&PN.cfg"), so every spelling of that gets a tiny redirect
+# profile pointing at the per-MAC file — same trick as SPA_MODEL_FILES.
+# Only the models likely to turn up at a show: each one costs three flash
+# files and three tftp-server lines, and these are only written at all
+# when some phone is actually marked MPP.
+MPP_MODELS = ["7841", "8841", "8845", "8851"]
+
+
+def mpp_model_files(models=MPP_MODELS):
+    names = []
+    for m in models:
+        names += [f"{m}-3PCC.xml", f"CP-{m}-3PCC.xml", f"CP-{m}-3PCC.cfg"]
+    return names
+
+
+def mpp_filename(mac):
+    return f"mpp{mac_flat(mac)}.xml"
+
+
+def mpp_redirect(server_ip):
+    return f"""<flat-profile>
+<Profile_Rule>tftp://{server_ip}/mpp$MA.xml</Profile_Rule>
+<Resync_On_Reset>Yes</Resync_On_Reset>
+<Resync_Periodic>3600</Resync_Periodic>
+</flat-profile>
+"""
+
+
+def mpp_dial_plan(ext_lengths, access_digit=None):
+    """MPP/SPA dial-plan string: 'x' = one digit, '|' separates rules,
+    a trailing 'x.' rule keeps anything unusual dialable (on the
+    interdigit timer) instead of rejected."""
+    rules = [("x" * n) for n in sorted({int(n) for n in ext_lengths})]
+    a = str(access_digit or "").strip()
+    if re.match(r"^\d$", a):
+        rules += [f"{a}xxxxxxxxxxx", f"{a}xxxxxxxxxx", f"{a}xxxxxxx"]
+    rules += ["911", "x."]
+    return "(" + "|".join(rules) + ")"
+
+
+def mpp_config(number, label, server_ip, gmt_offset_sec=-18000,
+               dial_plan=None, app_url=None):
+    """mpp<mac>.xml — flat profile for an 88xx running MPP firmware.
+    Same dialect as the SPA5xx profile (MPP grew out of the SPA line), so
+    no XML attributes here either."""
+    disp = label or number
+    dp = ""
+    if dial_plan:
+        dp = f"\n<Dial_Plan_1_>{_x(dial_plan)}</Dial_Plan_1_>"
+    xmldir = ""
+    if app_url:
+        # same parameter names as the SPA profile — MPP inherited the SPA
+        # namespace, and those are the spellings this app has proven
+        xmldir = (f"\n<XML_Directory_Service_Name>Show Directory"
+                  f"</XML_Directory_Service_Name>"
+                  f"\n<XML_Directory_Service_URL>"
+                  f"http://{app_url}/api/prov/spadir.xml"
+                  f"</XML_Directory_Service_URL>")
+    return f"""<flat-profile>
+<Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>
+<Primary_NTP_Server>{server_ip}</Primary_NTP_Server>{xmldir}
+<Line_Enable_1_>Yes</Line_Enable_1_>
+<Proxy_1_>{server_ip}</Proxy_1_>
+<Register_1_>Yes</Register_1_>
+<Make_Call_Without_Reg_1_>Yes</Make_Call_Without_Reg_1_>
+<Ans_Call_Without_Reg_1_>Yes</Ans_Call_Without_Reg_1_>
+<Display_Name_1_>{_x(disp)}</Display_Name_1_>
+<User_ID_1_>{_x(number)}</User_ID_1_>
+<Auth_ID_1_>{_x(number)}</Auth_ID_1_>
+<Station_Name>{_x(disp)}</Station_Name>
+<Station_Display_Name>{_x(disp)}</Station_Display_Name>{dp}
+<Preferred_Codec_1_>G711u</Preferred_Codec_1_>
+<DTMF_Tx_Method_1_>AVT</DTMF_Tx_Method_1_>
+</flat-profile>
+"""
 
 
 # Factory-default SPA phones request spa504G.cfg (capital G) or, in SPCP
@@ -349,9 +755,26 @@ def spa_directory_page(entries, page):
 
 
 def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
-                       directory_entries=None, app_url=None):
+                       directory_entries=None, app_url=None, models=None,
+                       access_digit=None, sip_transport="udp",
+                       firmware_load=None):
     """All bootstrap files for currently provisioned pools.
-    Returns {filename: content}."""
+    Returns {filename: content}.
+
+    models maps a flat MAC to a key from PHONE_MODELS and decides which
+    family's files that phone gets; unknown/absent means "auto" (write
+    them all — only the name the phone asks for is ever fetched).
+
+    firmware_load is either one load name for everything or a dict keyed
+    by model, since an 88xx and a 79x1 never run the same load."""
+    models = {mac_flat(k): v for k, v in (models or {}).items()}
+
+    def load_for(model):
+        if isinstance(firmware_load, dict):
+            return firmware_load.get(model) or ""
+        return firmware_load or ""
+
+    ext_lengths = extension_lengths(parsed)
     files = {"000000000000.cfg": polycom_master()}
     for fn in SPA_MODEL_FILES:
         files[fn] = spa_redirect(server_ip)
@@ -363,6 +786,11 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
             if mac and not mac.startswith("ip:") \
                     and vendor_for_mac(mac) == "polycom":
                 files[f"{mac_flat(mac)}-directory.xml"] = dir_xml
+    # a MAC provisioned as an SCCP ephone gets its cnf.xml from CME's own
+    # create-cnf-files (system:/its/), so never shadow it from flash
+    sccp_macs = {mac_flat(e["mac"]) for e in parsed.get("ephones", [])
+                 if e.get("mac")}
+    want_mpp = want_79xx = False
     dn_by_id = {d["id"]: d for d in parsed.get("voice_register_dns", [])}
     for p in parsed.get("voice_register_pools", []):
         mac = p.get("mac")
@@ -374,12 +802,43 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
         number = dn["number"]
         label = p.get("description") or dn.get("name") or number
         flat = mac_flat(mac)
-        if vendor_for_mac(mac) == "polycom":
+        model = models.get(flat) or ("polycom" if vendor_for_mac(mac) == "polycom"
+                                     else "auto")
+        if model == "polycom":
             files[f"{flat}-reg.cfg"] = polycom_reg(number, label, server_ip,
                                                    gmt_offset_sec)
-        else:
+            continue
+        if model == "cisco79xx-sccp":
+            continue        # CME's create-cnf-files owns this phone's config
+        if model in ("auto", "spa5xx"):
             files[f"spa{flat}.cfg"] = spa_config(number, label, server_ip,
                                                  gmt_offset_sec, app_url)
+        if (model == "auto" or model in CNF_MODELS) and flat not in sccp_macs:
+            # one mechanism, two families: an 88xx/78xx and a 79x1-or-later
+            # on a SIP load both boot from SEP<MAC>.cnf.xml
+            files[sep_filename(mac)] = cnf_xml(
+                mac, number, label, server_ip,
+                gmt_offset_sec=gmt_offset_sec, transport=sip_transport,
+                firmware_load=load_for(model if model in CNF_MODELS
+                                       else "cisco88xx"))
+        if model in ("auto", "cisco7960"):
+            want_79xx = True
+            files[sip79xx_filename(mac)] = sip79xx_phone_cnf(number, label, mac)
+        if model in ("auto", "cisco88xx-mpp"):
+            want_mpp = True
+            files[mpp_filename(mac)] = mpp_config(
+                number, label, server_ip, gmt_offset_sec,
+                dial_plan=mpp_dial_plan(ext_lengths, access_digit),
+                app_url=app_url)
+    if any(fn.startswith("SEP") for fn in files):
+        files[DIALPLAN_CNF_FILE] = dialplan_xml(ext_lengths, access_digit)
+    if want_79xx:
+        files["SIPDefault.cnf"] = sip79xx_default_cnf(
+            server_ip, gmt_offset_sec, image_version=load_for("cisco7960"))
+        files[DIALPLAN_79XX_FILE] = dialplan_79xx_xml(ext_lengths, access_digit)
+    if want_mpp:
+        for fn in mpp_model_files():
+            files[fn] = mpp_redirect(server_ip)
     return files
 
 
