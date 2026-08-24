@@ -845,6 +845,35 @@ def api_phones():
     })
 
 
+@app.route("/api/phones/sipaccount", methods=["POST"])
+def api_phones_sipaccount():
+    """Create a SIP account for a softphone/ATA on any routed subnet and
+    hand back the credentials to give the user."""
+    import secrets, string
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    body = request.json or {}
+    if not (body.get("password") or "").strip():
+        alphabet = string.ascii_letters + string.digits
+        body["password"] = "".join(secrets.choice(alphabet) for _ in range(12))
+    cmds = phonesmod.generate_remote_sip_account(parsed, body)
+    if body.get("preview"):
+        return jsonify({"commands": cmds})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    g = parsed.get("voice_register_global") or {}
+    return jsonify({
+        "ok": not errors, "commands": cmds,
+        "results": results, "errors": errors,
+        "credentials": {
+            "server": g.get("source_address") or _cme_server_ip(parsed),
+            "port": g.get("port") or 5060,
+            "number": str(body.get("number", "")).strip(),
+            "username": (body.get("username") or str(body.get("number", ""))).strip(),
+            "password": body["password"],
+        }})
+
+
 @app.route("/api/phones/setup", methods=["POST"])
 def api_phones_setup():
     dev = req_device("router")

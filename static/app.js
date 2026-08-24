@@ -919,6 +919,38 @@ async function loadPhones() {
       } catch (e) { toast(e.message, true); }
     }));
 }
+$("#rsa-create").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const body = {
+      number: $("#rsa-num").value.trim(),
+      label: $("#rsa-label").value.trim(),
+      username: $("#rsa-user").value.trim(),
+      password: $("#rsa-pass").value.trim(),
+      subnet: $("#rsa-subnet").value.trim(),
+    };
+    if (!body.number) return toast("enter an extension number", true);
+    const r = await api("/api/phones/sipaccount", { body });
+    const out = $("#rsa-out");
+    out.hidden = false;
+    if (r.errors?.length) {
+      out.textContent = "ERRORS:\n" +
+        r.errors.map((x) => x.command + " → " + x.output).join("\n");
+      return toast("account creation had errors", true);
+    }
+    const c = r.credentials;
+    out.textContent =
+      `✓ account created — give the user these settings:\n\n` +
+      `  SIP server / registrar : ${c.server}:${c.port}\n` +
+      `  Username / auth ID     : ${c.username}\n` +
+      `  Password               : ${c.password}\n` +
+      `  Number / extension     : ${c.number}\n\n` +
+      `Codec G.711u, DTMF RFC2833. The device must reach ${c.server} ` +
+      `(routed subnets are fine).`;
+    toast(`SIP account ${c.number} created`);
+    await loadPhones();
+  })
+);
+
 function openPhoneEditor(mac, num, label, proto) {
   $("#phone-editor").hidden = false;
   $("#ph-mac").value = mac || "";

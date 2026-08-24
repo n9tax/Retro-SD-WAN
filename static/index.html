@@ -466,6 +466,22 @@
         from the router via TFTP (DHCP options 150/66) and register over SIP.</p>
     </div>
     <div class="panel">
+      <h2>Remote SIP account</h2>
+      <p class="hint">For a softphone, ATA, or phone on another subnet that can't be
+        TFTP-provisioned: creates a registrar account matched by source network instead
+        of MAC and hands you the credentials to give the user.</p>
+      <div class="form-row">
+        <label>Extension <input id="rsa-num" style="width:6em"></label>
+        <label>Label <input id="rsa-label" placeholder="Bob's softphone" style="width:11em"></label>
+        <label>Username <input id="rsa-user" placeholder="(the extension)" style="width:9em"></label>
+        <label>Password <input id="rsa-pass" placeholder="(generate)" style="width:9em"></label>
+        <label>Restrict to subnet <input id="rsa-subnet" placeholder="any" style="width:13em"
+          title="'network mask', e.g. 10.1.2.0 255.255.255.0 — empty allows registration from anywhere"></label>
+        <button id="rsa-create" class="accent small">Create account</button>
+      </div>
+      <pre id="rsa-out" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
       <h2>Phone directory <span id="dir-count" class="hint" style="margin:0"></span>
         <span class="right"><button id="dir-save" class="accent small">Save directory</button></span>
       </h2>

@@ -788,3 +788,51 @@ def parse_dsp_groups(text):
                 if m:
                     cur[key] += int(m.group(1))
     return slots
+
+
+def generate_remote_sip_account(parsed, acct):
+    """SIP account for a softphone/ATA/phone on any routed subnet: a
+    voice register pool identified by source network instead of MAC,
+    carrying username/password. NOTE: CME only challenges REGISTER when
+    'authenticate register' is on (left off so the MAC-provisioned phones
+    keep working) — the credentials still matter: clients insist on them
+    and the username documents who the account belongs to."""
+    number = str(acct.get("number", "")).strip()
+    if not re.match(r"^\d{1,16}$", number):
+        raise ValidationError(f"bad extension number {number!r}")
+    username = (acct.get("username") or number).strip()
+    if not re.match(r"^[A-Za-z0-9_.-]{1,32}$", username):
+        raise ValidationError("username: letters/digits/._- only")
+    password = (acct.get("password") or "").strip()
+    if not re.match(r"^[A-Za-z0-9_.-]{4,64}$", password):
+        raise ValidationError("password: 4-64 chars, letters/digits/._-")
+    label = (acct.get("label") or "").strip()
+    subnet = (acct.get("subnet") or "0.0.0.0 0.0.0.0").strip().replace("/", " ")
+    if not re.match(r"^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$", subnet):
+        raise ValidationError(
+            "subnet must be 'network mask', e.g. 10.1.2.0 255.255.255.0 "
+            "(default 0.0.0.0 0.0.0.0 = register from anywhere)")
+    net, mask = subnet.split()
+
+    pools = parsed.get("voice_register_pools", [])
+    dns = parsed.get("voice_register_dns", [])
+    pool_id = next_free([p["id"] for p in pools])
+    dn_id = next_free([d["id"] for d in dns])
+
+    cmds = [f"voice register dn {dn_id}",
+            f" number {number}",
+            " no-reg"]
+    if label:
+        cmds.append(f" name {label}")
+    cmds += ["exit",
+             f"voice register pool {pool_id}",
+             f" id network {net} mask {mask}",
+             f" number 1 dn {dn_id}",
+             f" username {username} password {password}",
+             " dtmf-relay rtp-nte",
+             " codec g711ulaw",
+             "exit",
+             "voice register global",
+             " create profile",
+             "exit"]
+    return cmds
