@@ -1,5 +1,5 @@
 [Unit]
-Description=Cisco Network Manager (retro telephony web GUI)
+Description=Retro SD-WAN (retro telephony network manager)
 After=network-online.target
 Wants=network-online.target
 

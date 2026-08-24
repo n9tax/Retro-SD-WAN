@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cisco Network Manager — web GUI for retro-telephony network configuration.
+"""Retro SD-WAN — web GUI for retro-telephony network configuration.
 
 Manages multiple Cisco IOS devices (voice routers, Catalyst switches) over
 serial consoles or telnet vtys, and serves a single-page GUI for T1/PRI
@@ -221,7 +221,7 @@ def _ui_auth():
         except Exception:
             pass
     return Response("auth required", 401,
-                    {"WWW-Authenticate": 'Basic realm="cisco-network-manager"'})
+                    {"WWW-Authenticate": 'Basic realm="retro-sdwan"'})
 
 
 @app.route("/")
@@ -1851,7 +1851,7 @@ def _ssl_context(s):
         subprocess.run(
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
              "-keyout", key, "-out", cert, "-days", "3650",
-             "-subj", "/CN=cisco-network-manager"],
+             "-subj", "/CN=retro-sdwan"],
             check=True, capture_output=True)
         print("generated self-signed certificate in data/")
     return (cert, key)
@@ -1863,7 +1863,7 @@ if __name__ == "__main__":
     port = int(s["listen"]["port"])
     ctx = _ssl_context(s)
     scheme = "https" if ctx else "http"
-    print(f"Cisco Network Manager listening on {scheme}://{host}:{port}")
+    print(f"Retro SD-WAN listening on {scheme}://{host}:{port}")
     try:
         rid = hub.default_id("router")
         hub.session(rid).connect()

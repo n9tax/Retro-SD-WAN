@@ -1,4 +1,4 @@
-# Cisco Network Manager — project notes for Claude
+# Retro SD-WAN (né Cisco Network Manager) — project notes for Claude
 
 Web GUI managing retro-telephony Cisco gear for computer shows (VCF Midwest,
 show number block 3200-3299). Owner: Joseph (N9TAX). Flask + vanilla JS SPA,
