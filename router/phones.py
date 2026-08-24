@@ -304,6 +304,7 @@ def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None,
                 f"\n<Text_Logo>{_x(idle_text.strip())}</Text_Logo>")
     return f"""<flat-profile>
 <SPCP_Auto_Detect>No</SPCP_Auto_Detect>
+<Admin_Passwd></Admin_Passwd>
 <Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>{xmldir}{logo}
 <Line_Enable_1_>Yes</Line_Enable_1_>
 <Proxy_1_>{server_ip}</Proxy_1_>
@@ -427,7 +428,7 @@ def vendor_for_mac(mac):
 # generated for it. "auto" writes every Cisco spelling (harmless: a phone
 # only ever fetches the one name it asks for) and is the safe default.
 PHONE_MODELS = {
-    "auto": "auto — write every Cisco file name",
+    "auto": "auto — every Cisco file except SEP*.cnf.xml (flips SPAs to SPCP)",
     "spa5xx": "Cisco SPA5xx (SIP)",
     "cisco88xx": "Cisco 88xx / 78xx (enterprise firmware)",
     "cisco88xx-mpp": "Cisco 88xx / 78xx (MPP / 3PCC firmware)",
@@ -949,9 +950,12 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
             files[f"spa{flat}.cfg"] = spa_config(number, label, server_ip,
                                                  gmt_offset_sec, app_url,
                                                  idle_text=idle_text)
-        if (model == "auto" or model in CNF_MODELS) and flat not in sccp_macs:
+        if model in CNF_MODELS and flat not in sccp_macs:
             # one mechanism, two families: an 88xx/78xx and a 79x1-or-later
-            # on a SIP load both boot from SEP<MAC>.cnf.xml
+            # on a SIP load both boot from SEP<MAC>.cnf.xml.
+            # NEVER on "auto": a SPA5xx that gets served its SEP<MAC> name
+            # flips into SPCP mode and can't register (same trap as option
+            # 150) — proven on a live SPA504G. cnf families must be pinned.
             files[sep_filename(mac)] = cnf_xml(
                 mac, number, label, server_ip,
                 gmt_offset_sec=gmt_offset_sec, transport=sip_transport,
