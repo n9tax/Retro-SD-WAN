@@ -101,6 +101,52 @@ class UnifiClient:
                          {"cmd": "power-cycle", "mac": device_mac,
                           "port_idx": int(port_idx)})
 
+    def portconf(self):
+        """Port profiles (All / Disabled / per-VLAN...)."""
+        return self._net("GET", "/rest/portconf").get("data", [])
+
+    def update_device(self, device_id, body):
+        return self._net("PUT", f"/rest/device/{device_id}", body)
+
+    def set_port(self, mac, port_idx, name=None, poe_mode=None,
+                 disabled=None):
+        """Apply a port override (merging with existing overrides).
+        disabled True/False swaps the port profile between the built-in
+        'Disabled' and 'All' profiles; None leaves the profile alone."""
+        port_idx = int(port_idx)
+        dev = next((d for d in self.devices()
+                    if d.get("mac") == mac), None)
+        if dev is None:
+            raise UnifiError(f"no UniFi device with mac {mac}")
+        overrides = dev.get("port_overrides") or []
+        ov = next((o for o in overrides
+                   if o.get("port_idx") == port_idx), None)
+        if ov is None:
+            ov = {"port_idx": port_idx}
+            overrides.append(ov)
+        if name is not None:
+            ov["name"] = name
+        if poe_mode is not None:
+            if poe_mode not in ("auto", "off"):
+                raise UnifiError("poe_mode must be auto or off")
+            ov["poe_mode"] = poe_mode
+        if disabled is not None:
+            profiles = {(p.get("name") or "").lower(): p["_id"]
+                        for p in self.portconf()}
+            want = "disabled" if disabled else "all"
+            if want not in profiles:
+                raise UnifiError(f"no '{want}' port profile on controller")
+            ov["portconf_id"] = profiles[want]
+        return self.update_device(dev["_id"],
+                                  {"port_overrides": overrides})
+
+
+def _f(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
 
 def summarize_devices(devices):
     """Trim stat/device to what the UI and map need."""
@@ -120,9 +166,12 @@ def summarize_devices(devices):
                 "idx": p.get("port_idx"),
                 "name": p.get("name"),
                 "up": p.get("up"),
+                "enable": p.get("enable", True),
                 "speed": p.get("speed"),
                 "poe": p.get("poe_enable"),
-                "poe_power": p.get("poe_power"),
+                "poe_mode": p.get("poe_mode"),
+                "poe_power": _f(p.get("poe_power")),
+                "media": p.get("media"),
             } for p in d.get("port_table") or []],
         })
     return out

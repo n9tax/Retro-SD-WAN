@@ -590,9 +590,41 @@ def api_unifi_overview():
             "ip": x.get("ip"), "mac": x.get("mac"),
             "wired": bool(x.get("is_wired")),
             "network": x.get("network"),
+            "sw_mac": x.get("sw_mac"),
             "sw_port": x.get("sw_port"),
         } for x in clients],
     })
+
+
+@app.route("/api/unifi/port", methods=["POST"])
+def api_unifi_port():
+    """Port override on a UniFi device: name, PoE mode, enable/disable."""
+    body = request.json or {}
+    try:
+        c = _unifi_client()
+        if c is None:
+            return jsonify({"ok": False, "error": "UniFi not configured"})
+        st = body.get("set", {})
+        c.set_port(body.get("mac"), body.get("port_idx"),
+                   name=st.get("name"),
+                   poe_mode=st.get("poe_mode"),
+                   disabled=st.get("disabled"))
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+@app.route("/api/unifi/cycle", methods=["POST"])
+def api_unifi_cycle():
+    body = request.json or {}
+    try:
+        c = _unifi_client()
+        if c is None:
+            return jsonify({"ok": False, "error": "UniFi not configured"})
+        c.power_cycle(body.get("mac"), body.get("port_idx"))
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
 
 
 @app.route("/api/netmap")

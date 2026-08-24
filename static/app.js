@@ -2188,6 +2188,7 @@ const TAB_LOADERS = {
   ports: async () => { await loadPorts(); loadDsp().catch(() => {
     $("#dsp-out").textContent = "couldn't read DSP info"; }); },
   netmap: loadNetmap,
+  unifi: loadUnifiTab,
   ivr: loadIvr,
   switch: loadSwitch,
   security: loadSecurity,
@@ -2349,3 +2350,82 @@ $("#uf-save").addEventListener("click", (e) =>
     if (r.ok) await loadUnifi();
   })
 );
+
+// ---------- UniFi tab: device cards + clickable port grids ----------
+let UF = null, UPE = null;   // overview cache; port being edited
+async function loadUnifiTab() {
+  const box = $("#unifi-devs");
+  box.innerHTML = `<p class="hint">talking to the controller…</p>`;
+  const d = await api("/api/unifi/overview");
+  if (!d.configured) {
+    box.innerHTML = `<p class="hint">Not configured — set the controller URL and a local
+      admin account on the Devices tab.</p>`;
+    return;
+  }
+  if (d.error) { box.innerHTML = `<p class="hint">UniFi: ${d.error}</p>`; return; }
+  UF = d;
+  const who = {};   // (sw_mac|port) -> client name
+  d.clients.forEach((c) => {
+    if (c.wired && c.sw_mac && c.sw_port)
+      who[c.sw_mac + "|" + c.sw_port] = c.name;
+  });
+  box.innerHTML = d.devices.map((dev) => {
+    const head = `<h2 style="margin-top:14px">${dev.name}
+      <span class="hint" style="margin-left:8px">${dev.model || ""} · ${dev.ip || "?"} ·
+        ${dev.state === 1 ? "online" : '<span style="color:#ff3b30">OFFLINE</span>'} ·
+        v${dev.version || "?"}</span></h2>`;
+    if (!dev.ports.length) return head;   // APs: card only
+    const tiles = dev.ports.map((p) => {
+      const client = who[dev.mac + "|" + p.idx];
+      const cls = !p.enable ? "shut" : p.up ? "up" : "down";
+      const watts = p.poe_power > 0 ? Number(p.poe_power).toFixed(1) + "W" : "";
+      return `<div class="port ${cls}" data-uf="${dev.mac}|${p.idx}"
+        title="port ${p.idx}${p.name ? " — " + p.name : ""}${client ? " — " + client : ""} — ${!p.enable ? "DISABLED" : p.up ? (p.speed >= 1000 ? p.speed / 1000 + "G" : p.speed + "M") : "no link"}${watts ? " — " + watts : ""}">
+        <div class="pn">${p.idx}</div>
+        <div class="pv">${client || p.name || (p.media === "SFP" ? "SFP" : "")}</div>
+        <div class="pd">${!p.enable ? "DISABLED" : p.up ? ((p.speed >= 1000 ? p.speed / 1000 + "G" : p.speed + "M") + (watts ? " ⚡" + watts : "")) : "—"}</div>
+      </div>`;
+    }).join("");
+    return head + `<div class="port-grid">${tiles}</div>`;
+  }).join("");
+  $$("#unifi-devs [data-uf]").forEach((el) =>
+    el.addEventListener("click", () => openUnifiPort(el.dataset.uf)));
+}
+
+function openUnifiPort(key) {
+  const [mac, idx] = key.split("|");
+  const dev = UF.devices.find((d) => d.mac === mac);
+  const p = dev.ports.find((x) => String(x.idx) === idx);
+  UPE = { mac, idx: Number(idx), dev: dev.name, poe: !!p.poe_mode };
+  $("#unifi-port-edit").hidden = false;
+  $("#upe-title").textContent = `${dev.name} — port ${idx}`;
+  $("#upe-name").value = p.name || "";
+  $("#upe-poe").value = p.poe_mode === "off" ? "off" : p.poe_mode ? "auto" : "";
+  $("#upe-poe").disabled = !p.poe_mode;
+  $("#upe-cycle").disabled = !p.poe_mode || !(p.poe_power > 0);
+  $("#upe-enabled").checked = p.enable !== false;
+  $("#unifi-port-edit").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+$("#upe-cancel").addEventListener("click", () => ($("#unifi-port-edit").hidden = true));
+$("#upe-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if (!UPE) return;
+    const en = $("#upe-enabled").checked;
+    if (!en && !confirm(`DISABLE ${UPE.dev} port ${UPE.idx}? If it's an uplink you'll cut off everything behind it.`)) return;
+    const set = { name: $("#upe-name").value.trim() };
+    if (!$("#upe-poe").disabled && $("#upe-poe").value) set.poe_mode = $("#upe-poe").value;
+    set.disabled = !en;
+    const r = await api("/api/unifi/port", { body: { mac: UPE.mac, port_idx: UPE.idx, set } });
+    toast(r.ok ? `port ${UPE.idx} updated — device is reprovisioning` : "UniFi: " + r.error, !r.ok);
+    if (r.ok) { $("#unifi-port-edit").hidden = true; setTimeout(() => loadUnifiTab().catch(() => {}), 4000); }
+  })
+);
+$("#upe-cycle").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if (!UPE) return;
+    if (!confirm(`Power-cycle PoE on ${UPE.dev} port ${UPE.idx}?`)) return;
+    const r = await api("/api/unifi/cycle", { body: { mac: UPE.mac, port_idx: UPE.idx } });
+    toast(r.ok ? `port ${UPE.idx} power-cycled` : "UniFi: " + r.error, !r.ok);
+  })
+);
+$("#unifi-refresh").addEventListener("click", (e) => busy(e.target, loadUnifiTab));

@@ -33,6 +33,7 @@
   <button data-tab="ports" data-roles="router">Voice Ports</button>
   <button data-tab="ivr" data-roles="router">IVR / Audio</button>
   <button data-tab="netmap" data-roles="router,switch">Map</button>
+  <button data-tab="unifi" data-roles="router,switch">UniFi</button>
   <button data-tab="security" data-roles="router,switch">Security</button>
   <button data-tab="switch" data-roles="switch">Switch Ports</button>
   <button data-tab="billing" data-roles="router">Billing</button>
@@ -581,6 +582,28 @@
         DHCP upstreams, default routes into the unknown — becomes a cloud. Drag nodes to
         tidy the picture; hover for interface details.</p>
       <svg id="nm-svg" style="width:100%;height:620px;background:#0b0e13;border:1px solid var(--line);border-radius:8px"></svg>
+    </div>
+  </section>
+
+  <section id="tab-unifi" class="tab">
+    <div class="panel">
+      <h2>UniFi devices <button id="unifi-refresh" class="small">&#8635;</button></h2>
+      <p class="hint">Live from the controller. Click a port to rename it, flip PoE, cycle
+        power on whatever's plugged in, or disable the port entirely. Configure the
+        controller connection on the Devices tab.</p>
+      <div id="unifi-devs"></div>
+      <div id="unifi-port-edit" class="panel" hidden style="margin-top:10px">
+        <h2 id="upe-title">Port</h2>
+        <div class="form-row">
+          <label>Name <input id="upe-name" style="width:11em"></label>
+          <label>PoE <select id="upe-poe"><option value="">n/a</option>
+            <option value="auto">auto</option><option value="off">off</option></select></label>
+          <label class="checkbox"><input id="upe-enabled" type="checkbox"> port enabled</label>
+          <button id="upe-apply" class="accent small">Apply</button>
+          <button id="upe-cycle" class="small" title="power-cycle the PoE device on this port">Cycle PoE</button>
+          <button id="upe-cancel" class="small">Cancel</button>
+        </div>
+      </div>
     </div>
   </section>
 
