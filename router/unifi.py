@@ -9,6 +9,7 @@ import http.cookiejar
 import json
 import ssl
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -45,7 +46,7 @@ class UnifiClient:
         except urllib.error.HTTPError as e:
             raise UnifiError(f"HTTP {e.code} on {path}: "
                              f"{e.read()[:200].decode(errors='replace')}")
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, ValueError) as e:
             raise UnifiError(f"can't reach controller at {self.base}: {e}")
         self.csrf = resp.headers.get("X-CSRF-Token") or self.csrf
         raw = resp.read()
@@ -56,15 +57,35 @@ class UnifiClient:
         try:                          # UniFi OS (UDM, UDM-Pro, UDR...)
             self._req("POST", "/api/auth/login", creds)
             self.is_udm = True
-            return
         except UnifiError:
-            pass
-        self._req("POST", "/api/login", creds)   # classic controller
-        self.is_udm = False
+            self._req("POST", "/api/login", creds)   # classic controller
+            self.is_udm = False
+        self._resolve_site()
+
+    def _prefix(self):
+        return "/proxy/network" if self.is_udm else ""
+
+    def _resolve_site(self):
+        """The API path wants the site's internal short name; humans type
+        the display name ('N9TAX Labs'). Map one to the other."""
+        try:
+            sites = self._req(
+                "GET", self._prefix() + "/api/self/sites").get("data", [])
+        except UnifiError:
+            return
+        want = (self.site or "default").strip().lower()
+        for s in sites:
+            if want in ((s.get("name") or "").lower(),
+                        (s.get("desc") or "").lower()):
+                self.site = s["name"]
+                return
+        if sites:
+            self.site = sites[0]["name"]   # single-site box: just use it
 
     def _net(self, method, path, body=None):
-        prefix = "/proxy/network" if self.is_udm else ""
-        return self._req(method, f"{prefix}/api/s/{self.site}{path}", body)
+        site = urllib.parse.quote(self.site, safe="")
+        return self._req(method, f"{self._prefix()}/api/s/{site}{path}",
+                         body)
 
     def devices(self):
         return self._net("GET", "/stat/device").get("data", [])

@@ -567,14 +567,17 @@ def api_unifi_config():
     try:
         c = _unifi_client()
         n = len(c.devices()) if c else 0
-        return jsonify({"ok": True, "devices": n})
-    except unifimod.UnifiError as e:
+        return jsonify({"ok": True, "devices": n, "site": c.site if c else None})
+    except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
 
 
 @app.route("/api/unifi/overview")
 def api_unifi_overview():
-    c = _unifi_client()
+    try:
+        c = _unifi_client()
+    except Exception as e:
+        return jsonify({"configured": True, "error": str(e)})
     if c is None:
         return jsonify({"configured": False})
     devices = unifimod.summarize_devices(c.devices())

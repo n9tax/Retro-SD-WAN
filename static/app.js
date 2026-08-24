@@ -2321,6 +2321,7 @@ async function loadUnifi() {
     if (!cfg.url) return;
     const d = await api("/api/unifi/overview");
     if (!d.configured) return;
+    if (d.error) { $("#uf-overview").textContent = "UniFi: " + d.error; return; }
     $("#uf-overview").innerHTML = `
       <table><thead><tr><th>Device</th><th>Model</th><th>IP</th><th>State</th><th>Version</th><th>PoE in use</th></tr></thead>
       <tbody>${d.devices.map((x) => `<tr>
