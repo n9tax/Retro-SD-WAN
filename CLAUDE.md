@@ -12,6 +12,9 @@ no build step, Python venv in `.venv/`.
   the ssh transport). See README for Pi deploy + systemd unit in `deploy/`.
 
 ## Files that do NOT travel via git (copy by hand to a new machine)
+Each machine needs its OWN clone and its OWN `.venv` — never share the
+project folder live between machines (venv paths/arch break both ways,
+and shared sqlite over a synced folder risks corruption).
 - `config.json` — devices, passwords, dial plan, SIP trunk creds (Telnyx)
 - `data/directory.json` — 266-entry show phone directory
 - `data/cdr.sqlite` — billing DB (deliberately fresh on a new machine)
