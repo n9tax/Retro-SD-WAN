@@ -1178,7 +1178,8 @@ def _prov_files(parsed, app_url=None):
         access_digit=(s.get("dial_plan") or {}).get("access_digit"),
         sip_transport=ph.get("sip_transport", "udp"),
         firmware_load=ph.get("firmware_load", ""),
-        idle_seconds=_idle_seconds(s))
+        idle_seconds=_idle_seconds(s),
+        idle_text=(ph.get("idle_text") or "").strip() or None)
 
 
 # ---------------- XML phone services (router/xmlapps.py) ----------------

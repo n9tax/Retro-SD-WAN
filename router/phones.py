@@ -289,15 +289,22 @@ def _spa_xml_services(app_url):
             f"</XML_Application_Service_URL>")
 
 
-def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None):
+def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None,
+               idle_text=None):
     """Cisco SPA5xx flat-profile XML (fetched as spa<mac>.cfg via TFTP).
     app_url ('host:port' of this app) enables the live XML directory and
-    services apps in the phone's menus."""
+    services apps in the phone's menus. idle_text paints the SPA's idle
+    screen via Text_Logo — the SPA-family stand-in for the idleURL the
+    CUCM-style families use."""
     disp = label or number
     xmldir = _spa_xml_services(app_url)
+    logo = ""
+    if (idle_text or "").strip():
+        logo = (f"\n<Select_Logo>Text Logo</Select_Logo>"
+                f"\n<Text_Logo>{_x(idle_text.strip())}</Text_Logo>")
     return f"""<flat-profile>
 <SPCP_Auto_Detect>No</SPCP_Auto_Detect>
-<Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>{xmldir}
+<Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>{xmldir}{logo}
 <Line_Enable_1_>Yes</Line_Enable_1_>
 <Proxy_1_>{server_ip}</Proxy_1_>
 <Register_1_>Yes</Register_1_>
@@ -878,7 +885,7 @@ def spa_directory_page(entries, page):
 def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                        directory_entries=None, app_url=None, models=None,
                        access_digit=None, sip_transport="udp",
-                       firmware_load=None, idle_seconds=0):
+                       firmware_load=None, idle_seconds=0, idle_text=None):
     """All bootstrap files for currently provisioned pools.
     Returns {filename: content}.
 
@@ -940,7 +947,8 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
             continue        # CME's create-cnf-files owns this phone's config
         if model in ("auto", "spa5xx"):
             files[f"spa{flat}.cfg"] = spa_config(number, label, server_ip,
-                                                 gmt_offset_sec, app_url)
+                                                 gmt_offset_sec, app_url,
+                                                 idle_text=idle_text)
         if (model == "auto" or model in CNF_MODELS) and flat not in sccp_macs:
             # one mechanism, two families: an 88xx/78xx and a 79x1-or-later
             # on a SIP load both boot from SEP<MAC>.cnf.xml
