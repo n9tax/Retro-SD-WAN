@@ -2187,6 +2187,7 @@ const TAB_LOADERS = {
   phones: loadPhones,
   ports: async () => { await loadPorts(); loadDsp().catch(() => {
     $("#dsp-out").textContent = "couldn't read DSP info"; }); },
+  netmap: loadNetmap,
   ivr: loadIvr,
   switch: loadSwitch,
   security: loadSecurity,
@@ -2204,3 +2205,107 @@ const TAB_LOADERS = {
   setInterval(() => loadState().catch(() => {}), 30000);
   extTimer = setInterval(extTick, 3000);
 })();
+
+// ---------- network map ----------
+let NM = null;
+const NM_POS = {};   // node positions survive re-renders and refreshes
+
+async function loadNetmap() {
+  const svg = $("#nm-svg");
+  svg.innerHTML = `<text x="20" y="40" fill="#8a93a5" font-size="14">discovering — interrogating every device, give it a few seconds…</text>`;
+  NM = await api("/api/netmap");
+  layoutNetmap();
+  renderNetmap();
+}
+
+function layoutNetmap() {
+  const W = $("#nm-svg").clientWidth || 1000, H = 620;
+  const rows = { cloud: 70, router: 220, switch: 390, phone: 540, host: 540 };
+  const byRow = {};
+  NM.nodes.forEach((n) => {
+    if (NM_POS[n.key]) return;                 // keep user-dragged spots
+    (byRow[rows[n.kind] || 390] ||= []).push(n.key);
+  });
+  for (const [y, keys] of Object.entries(byRow))
+    keys.forEach((k, i) =>
+      (NM_POS[k] = { x: (W / (keys.length + 1)) * (i + 1), y: Number(y) }));
+  // a few relaxation passes: push overlapping same-row nodes apart
+  for (let it = 0; it < 60; it++) {
+    NM.nodes.forEach((a) => NM.nodes.forEach((b) => {
+      if (a.key >= b.key) return;
+      const pa = NM_POS[a.key], pb = NM_POS[b.key];
+      const dx = pb.x - pa.x, dy = pb.y - pa.y;
+      const d = Math.hypot(dx, dy) || 1;
+      if (d < 170) {
+        const push = (170 - d) / d / 2;
+        pa.x -= dx * push; pb.x += dx * push;
+      }
+      pa.x = Math.min(Math.max(pa.x, 80), W - 80);
+      pb.x = Math.min(Math.max(pb.x, 80), W - 80);
+    }));
+  }
+}
+
+const NM_STYLE = {
+  router: { fill: "#16283f", stroke: "#4d8bf5", rx: 10, w: 150, h: 46 },
+  switch: { fill: "#122d1c", stroke: "#19e05e", rx: 3, w: 150, h: 42 },
+  phone:  { fill: "#2c2410", stroke: "#ffd400", rx: 6, w: 120, h: 34 },
+  host:   { fill: "#23262d", stroke: "#8a93a5", rx: 6, w: 130, h: 36 },
+  cloud:  { fill: "#191c22", stroke: "#8a93a5", rx: 24, w: 160, h: 44 },
+};
+
+function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
+
+function renderNetmap() {
+  const svg = $("#nm-svg");
+  let out = "";
+  for (const e of NM.edges) {
+    const a = NM_POS[e.a], b = NM_POS[e.b];
+    if (!a || !b) continue;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    out += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
+      stroke="${e.kind === "l3" ? "#5a647a" : "#3d4657"}" stroke-width="2"
+      ${e.kind === "l3" ? 'stroke-dasharray="7,5"' : ""}/>`;
+    if (e.labels.length)
+      out += `<text x="${mx}" y="${my - 6}" fill="#9db4d0" font-size="11"
+        text-anchor="middle">${esc(e.labels.join("  "))}</text>`;
+    for (const [p, q, name] of [[a, b, e.a_if], [b, a, e.b_if]]) {
+      if (!name) continue;
+      const t = 0.24;
+      out += `<text x="${p.x + (q.x - p.x) * t}" y="${p.y + (q.y - p.y) * t - 4}"
+        fill="#6d7890" font-size="10" text-anchor="middle">${esc(name)}</text>`;
+    }
+  }
+  for (const n of NM.nodes) {
+    const p = NM_POS[n.key], st = NM_STYLE[n.kind] || NM_STYLE.host;
+    if (!p) continue;
+    const off = n.managed && !n.online;
+    out += `<g data-nm="${esc(n.key)}" style="cursor:grab">
+      <title>${esc(n.label)} (${n.kind})${n.detail?.length ? "\n" + esc(n.detail.join("\n")) : ""}${off ? "\nOFFLINE: " + esc(n.error || "") : ""}</title>
+      <rect x="${p.x - st.w / 2}" y="${p.y - st.h / 2}" width="${st.w}" height="${st.h}"
+        rx="${st.rx}" fill="${st.fill}" stroke="${off ? "#ff3b30" : st.stroke}"
+        stroke-width="${n.managed ? 2 : 1.2}" ${n.kind === "cloud" ? 'stroke-dasharray="6,4"' : ""}/>
+      <text x="${p.x}" y="${p.y + (n.detail?.length ? -2 : 4)}" fill="#dde3ec"
+        font-size="13" font-weight="600" text-anchor="middle">${esc(n.label)}</text>
+      ${n.detail?.length ? `<text x="${p.x}" y="${p.y + 13}" fill="#8a93a5"
+        font-size="10" text-anchor="middle">${esc(n.detail[0])}${n.detail.length > 1 ? " …" : ""}</text>` : ""}
+    </g>`;
+  }
+  svg.innerHTML = out;
+  // dragging
+  let drag = null;
+  svg.onpointerdown = (ev) => {
+    const g = ev.target.closest("[data-nm]");
+    if (!g) return;
+    drag = g.dataset.nm;
+    svg.setPointerCapture(ev.pointerId);
+  };
+  svg.onpointermove = (ev) => {
+    if (!drag) return;
+    const r = svg.getBoundingClientRect();
+    NM_POS[drag] = { x: ev.clientX - r.left, y: ev.clientY - r.top };
+    renderNetmap();
+  };
+  svg.onpointerup = () => (drag = null);
+}
+$("#nm-refresh").addEventListener("click", (e) => busy(e.target, loadNetmap));

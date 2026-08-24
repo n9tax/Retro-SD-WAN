@@ -25,6 +25,7 @@ from router.generate import (generate_t1_commands, generate_dial_peer_commands,
                              ValidationError,
                              DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
 from router import cdr as cdrmod
+from router import netmap as netmapmod
 from router import switch as switchmod
 from router import phones as phonesmod
 from router import security as secmod
@@ -534,6 +535,64 @@ def api_interfaces():
                     "pri": bool(c.get("pri_group")),
                     "data_groups": len(c.get("channel_groups", []))})
     return jsonify({"interfaces": out, "controllers": t1s})
+
+
+@app.route("/api/netmap")
+def api_netmap():
+    """Whole-network topology: every configured device interrogated for
+    CDP neighbors, interface subnets and default routes."""
+    devs = []
+    for cfg in load_settings().get("devices", []):
+        entry = {"id": cfg["id"], "name": cfg.get("name"),
+                 "role": cfg.get("role", "router"), "online": False,
+                 "interfaces": [], "cdp": [], "defaults": []}
+        try:
+            sess = hub.session(cfg["id"])
+            brief = {}
+            for line in sess.run("show ip interface brief",
+                                 timeout=60).splitlines():
+                parts = line.split()
+                if len(parts) >= 6 and parts[0][0].isalpha() \
+                        and parts[0] != "Interface":
+                    brief[parts[0]] = {
+                        "live_ip": parts[1] if parts[1] != "unassigned"
+                        else None,
+                        "oper": parts[-1]}
+            entry["hostname"] = sess.hostname
+            entry["cdp"] = netmapmod.parse_cdp_detail(
+                sess.run("show cdp neighbors detail", timeout=60))
+            if cfg.get("role", "router") == "router":
+                parsed = parsed_or_refresh(cfg["id"])
+                for i in parsed["interfaces"]:
+                    b = brief.get(i["name"], {})
+                    entry["interfaces"].append({
+                        "name": i["name"],
+                        "ip": (i.get("ip") or {}).get("address")
+                        if (i.get("ip") or {}).get("address") != "dhcp"
+                        else None,
+                        "mask": (i.get("ip") or {}).get("mask") or None,
+                        "dhcp": (i.get("ip") or {}).get("address") == "dhcp",
+                        "live_ip": b.get("live_ip"),
+                        "oper": b.get("oper"),
+                        "description": i.get("description"),
+                    })
+                for m in re.finditer(
+                        r"^ip route 0\.0\.0\.0 0\.0\.0\.0 (\S+)",
+                        parsed.get("raw", ""), re.M):
+                    entry["defaults"].append(m.group(1))
+            else:
+                for name, b in brief.items():
+                    if b.get("live_ip"):
+                        entry["interfaces"].append({
+                            "name": name, "ip": b["live_ip"],
+                            "mask": "255.255.255.0", "dhcp": False,
+                            "live_ip": b["live_ip"], "oper": b.get("oper"),
+                            "description": None})
+            entry["online"] = True
+        except Exception as e:
+            entry["error"] = str(e)
+        devs.append(entry)
+    return jsonify(netmapmod.build_map(devs))
 
 
 @app.route("/api/switch/port", methods=["POST"])
