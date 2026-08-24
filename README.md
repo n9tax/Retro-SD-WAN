@@ -1,4 +1,4 @@
-# Cisco Network Manager
+# Retro SD-WAN
 
 A self-hosted web GUI for reconfiguring Cisco IOS gear at retro-telephony
 shows — built around a Cisco 2851 voice router (`n9taxbell`) and a Catalyst
@@ -98,11 +98,11 @@ nano config.json                   # devices, ports, passwords, dial plan
 For auto-start on boot, use the included systemd unit:
 
 ```sh
-sudo cp deploy/cisco-network-manager.service /etc/systemd/system/
-sudo nano /etc/systemd/system/cisco-network-manager.service  # fix User/paths
+sudo cp deploy/retro-sdwan.service /etc/systemd/system/
+sudo nano /etc/systemd/system/retro-sdwan.service  # fix User/paths
 sudo systemctl daemon-reload
-sudo systemctl enable --now cisco-network-manager
-journalctl -u cisco-network-manager -f    # watch the log
+sudo systemctl enable --now retro-sdwan
+journalctl -u retro-sdwan -f    # watch the log
 ```
 
 Show-day checklist:
