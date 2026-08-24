@@ -275,7 +275,10 @@ class RouterSession:
                             f"lines before it are in; verify and re-apply "
                             f"({e})") from e
                     results.append({"command": line, "output": out})
-                    if any(l.strip().startswith("%")
+                    if any((l.strip().startswith("%")
+                            or re.match(r"(?i)^(failed[:\s]|please configure|"
+                                        r"error[:\s]|cannot |unable to )",
+                                        l.strip()))
                            and not SYSLOG_RE.match(l.strip())
                            and not BENIGN_RE.match(l.strip())
                            for l in out.splitlines()):

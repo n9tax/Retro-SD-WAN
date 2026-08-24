@@ -651,6 +651,22 @@ def build_extension_grid(parsed, vp_summary, active_calls, sip_regs,
             "oper": reg["contact"] if reg else "not registered",
         })
 
+    # dynamic registrations (SIP-SRST pools, remote accounts) — anything
+    # in the registrar table that no pool/dn above claimed
+    known = {x["number"] for x in exts}
+    for number, reg in sorted(sip_regs.items()):
+        if number in known or not isinstance(reg, dict):
+            continue
+        info = inuse_by_number.get(number)
+        exts.append({
+            "number": number, "kind": "sip", "where": "dynamic",
+            "label": "remote",
+            "state": "connected" if info else "registered",
+            "peer": info["peer"] if info else None,
+            "direction": info["direction"] if info else None,
+            "oper": reg.get("contact") or "registered",
+        })
+
     # SCCP phones via ephones
     ephone_status = ephone_status or {}
     dn_by_id = {d["id"]: d for d in parsed.get("ephone_dns", [])}
@@ -821,20 +837,37 @@ def generate_remote_sip_account(parsed, acct):
     pool_id = next_free([p["id"] for p in pools])
     dn_id = next_free([d["id"] for d in dns])
 
-    cmds = [f"voice register dn {dn_id}",
-            f" number {number}",
-            " no-reg"]
-    if label:
-        cmds.append(f" name {label}")
-    cmds += ["exit",
-             f"voice register pool {pool_id}",
-             f" id network {net} mask {mask}",
-             f" number 1 dn {dn_id}",
-             f" username {username} password {password}",
-             " dtmf-relay rtp-nte",
-             " codec g711ulaw",
-             "exit",
-             "voice register global",
-             " create profile",
-             "exit"]
+    cmds = ["voice service voip", " sip",
+            "  registrar server expires max 3600 min 60",
+            " exit", "exit"]
+    g = parsed.get("voice_register_global") or {}
+    if g.get("mode") == "cme":
+        # CME mode: pool bound to a dn; only CME accepts id network on
+        # some versions — errors now surface if this one refuses
+        cmds += [f"voice register dn {dn_id}",
+                 f" number {number}",
+                 " no-reg"]
+        if label:
+            cmds.append(f" name {label}")
+        cmds += ["exit",
+                 f"voice register pool {pool_id}",
+                 f" id network {net} mask {mask}",
+                 f" number 1 dn {dn_id}",
+                 f" username {username} password {password}",
+                 " dtmf-relay rtp-nte",
+                 " codec g711ulaw",
+                 "exit",
+                 "voice register global",
+                 " create profile",
+                 "exit"]
+    else:
+        # SIP-SRST style (no mode cme): the pool admits registrations from
+        # the network and the number binds dynamically at REGISTER time —
+        # newer CME rejects id network in cme mode ("only accept mac"),
+        # this shape works there. Credentials are for the client's benefit.
+        cmds += [f"voice register pool {pool_id}",
+                 f" id network {net} mask {mask}",
+                 " dtmf-relay rtp-nte",
+                 " codec g711ulaw",
+                 "exit"]
     return cmds
