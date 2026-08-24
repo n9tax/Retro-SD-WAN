@@ -179,6 +179,33 @@ def generate_sccp_setup(source_ip, max_ephones=24, max_dn=48):
     ]
 
 
+def generate_sccp_service_urls(app_url, idle_seconds=0, remove=False):
+    """SCCP phones don't read a config file we write — CME builds theirs —
+    so their Services/Directories buttons are pointed with telephony-service
+    url commands instead, and CME bakes them into its own cnf files.
+
+    `url directories` replaces CME's built-in local directory with ours,
+    which is the point: the app's directory is the 266-entry show list."""
+    if remove:
+        cmds = ["telephony-service"]
+        cmds += [f" no url {k}" for k in
+                 ("services", "directories", "messages", "information", "idle")]
+        cmds += [" create cnf-files", "exit"]
+        return cmds
+    urls = xml_service_urls(app_url, idle_seconds)
+    if not urls:
+        raise ValidationError("no app URL to point the phones at")
+    cmds = ["telephony-service",
+            f" url services {urls['services']}",
+            f" url directories {urls['directories']}",
+            f" url messages {urls['messages']}",
+            f" url information {urls['information']}"]
+    if urls.get("idle"):
+        cmds.append(f" url idle {urls['idle']} idle-timeout {int(idle_seconds)}")
+    cmds += [" create cnf-files", "exit"]
+    return cmds
+
+
 def generate_sccp_phone(parsed, phone, delete=False):
     """phone: {mac, number, label?, ephone_id?} -> ephone-dn + ephone pair."""
     ephones = parsed.get("ephones", [])
@@ -244,17 +271,30 @@ def _gmt_string(offset_sec):
     return f"GMT{sign}{h:02d}:{m:02d}"
 
 
+def _spa_xml_services(app_url):
+    """Directory + Services menu params, shared by the SPA5xx and MPP
+    profiles (MPP inherited the SPA parameter namespace). The directory
+    keeps its original /api/prov/spadir.xml URL so profiles already sitting
+    on phones out there don't lose their Directory button."""
+    if not app_url:
+        return ""
+    urls = xml_service_urls(app_url)
+    return (f"\n<XML_Directory_Service_Name>Show Directory"
+            f"</XML_Directory_Service_Name>"
+            f"\n<XML_Directory_Service_URL>http://{app_url}/api/prov/spadir.xml"
+            f"</XML_Directory_Service_URL>"
+            f"\n<XML_Application_Service_Name>Show Services"
+            f"</XML_Application_Service_Name>"
+            f"\n<XML_Application_Service_URL>{urls['services']}"
+            f"</XML_Application_Service_URL>")
+
+
 def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None):
     """Cisco SPA5xx flat-profile XML (fetched as spa<mac>.cfg via TFTP).
-    app_url ('host:port' of this app) enables the live XML directory
-    service in the phone's Directory menu."""
+    app_url ('host:port' of this app) enables the live XML directory and
+    services apps in the phone's menus."""
     disp = label or number
-    xmldir = ""
-    if app_url:
-        xmldir = (f"\n<XML_Directory_Service_Name>Show Directory"
-                  f"</XML_Directory_Service_Name>"
-                  f"\n<XML_Directory_Service_URL>http://{app_url}/api/prov/spadir.xml"
-                  f"</XML_Directory_Service_URL>")
+    xmldir = _spa_xml_services(app_url)
     return f"""<flat-profile>
 <SPCP_Auto_Detect>No</SPCP_Auto_Detect>
 <Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>{xmldir}
@@ -432,10 +472,26 @@ def sep_filename(mac):
     return f"SEP{mac_flat(mac).upper()}.cnf.xml"
 
 
+def xml_service_urls(app_url, idle_seconds=0):
+    """The phone-facing URLs of this app's XML services (see xmlapps.py),
+    as {element-ish key: url}. One place so every family's config and the
+    CME url commands can't drift apart."""
+    if not app_url:
+        return {}
+    base = f"http://{app_url}/api/xml"
+    urls = {"services": f"{base}/menu.xml",
+            "directories": f"{base}/dir.xml",
+            "messages": f"{base}/calls.xml",
+            "information": f"{base}/extensions.xml"}
+    if idle_seconds:
+        urls["idle"] = f"{base}/idle.xml"
+    return urls
+
+
 def cnf_xml(mac, number, label, server_ip, sip_port=5060,
             gmt_offset_sec=-18000, transport="udp", firmware_load=None,
             dial_template=DIALPLAN_CNF_FILE, auth_name=None,
-            auth_password=None):
+            auth_password=None, app_url=None, idle_seconds=0):
     """SEP<MAC>.cnf.xml — the CUCM-style device config an 88xx/78xx (or a
     79x1 and later running a SIP load) fetches over TFTP.
 
@@ -463,10 +519,12 @@ def cnf_xml(mac, number, label, server_ip, sip_port=5060,
     # values that matter instead of stamping a time (a time would make
     # every push look like a change and reboot the phone for nothing).
     # CUCM writes a UUID here, so the hash is dressed up as one.
+    urls = xml_service_urls(app_url, idle_seconds)
     h = hashlib.md5(
         "|".join(str(x) for x in (mac_flat(mac), number, disp, server_ip,
                                   sip_port, tp, tz, load, dial_template,
-                                  auth_name, auth_password)).encode()
+                                  auth_name, auth_password, sorted(urls.items()),
+                                  idle_seconds)).encode()
     ).hexdigest()
     stamp = f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
     lines = [
@@ -527,6 +585,25 @@ def cnf_xml(mac, number, label, server_ip, sip_port=5060,
     if dial_template:
         # device level, AFTER </sipProfile> — the phone ignores it inside
         lines.append(f" <dialTemplate>{_x(dial_template)}</dialTemplate>")
+    if urls:
+        # XML service URLs are device-level children too. informationURL is
+        # 7900-series only; harmless elsewhere. <phoneServices provisioning>
+        # 2 = honour BOTH the phone's built-in service list and these
+        # elements — without it an 88xx can ignore servicesURL entirely,
+        # so that is the first thing to check if its Services key does
+        # nothing while a 79xx works.
+        lines += [
+            f" <directoryURL>{_x(urls['directories'])}</directoryURL>",
+            f" <servicesURL>{_x(urls['services'])}</servicesURL>",
+            f" <messagesURL>{_x(urls['messages'])}</messagesURL>",
+            f" <informationURL>{_x(urls['information'])}</informationURL>",
+        ]
+        if urls.get("idle"):
+            lines += [f" <idleURL>{_x(urls['idle'])}</idleURL>",
+                      f" <idleTimeout>{int(idle_seconds)}</idleTimeout>"]
+        lines += [' <phoneServices useHTTPS="false">',
+                  "  <provisioning>2</provisioning>",
+                  " </phoneServices>"]
     lines += [
         f" <transportLayerProtocol>{tp}</transportLayerProtocol>",
         " <vendorConfig>",
@@ -599,7 +676,7 @@ def sip79xx_filename(mac):
 
 
 def sip79xx_default_cnf(server_ip, gmt_offset_sec=-18000, sip_port=5060,
-                        image_version=None):
+                        image_version=None, app_url=None):
     """SIPDefault.cnf — the settings every 7940/7960 shares.
 
     Text key:value, one per line. proxy_register:1 is the line that makes
@@ -625,6 +702,13 @@ def sip79xx_default_cnf(server_ip, gmt_offset_sec=-18000, sip_port=5060,
         "call_waiting: 1",
         "telnet_level: 2",          # 2 = enabled+privileged, for debugging
     ]
+    urls = xml_service_urls(app_url)
+    if urls:
+        # these loads carry a cut-down XML services implementation (no
+        # CiscoIPPhoneExecute, no custom softkeys), which is why nothing in
+        # xmlapps.py depends on either
+        lines += [f'directory_url: "{urls["directories"]}"',
+                  f'services_url: "{urls["services"]}"']
     if (image_version or "").strip():
         lines.insert(1, f"image_version: {image_version.strip()}")
     return "\n".join(lines) + "\n"
@@ -715,15 +799,9 @@ def mpp_config(number, label, server_ip, gmt_offset_sec=-18000,
     dp = ""
     if dial_plan:
         dp = f"\n<Dial_Plan_1_>{_x(dial_plan)}</Dial_Plan_1_>"
-    xmldir = ""
-    if app_url:
-        # same parameter names as the SPA profile — MPP inherited the SPA
-        # namespace, and those are the spellings this app has proven
-        xmldir = (f"\n<XML_Directory_Service_Name>Show Directory"
-                  f"</XML_Directory_Service_Name>"
-                  f"\n<XML_Directory_Service_URL>"
-                  f"http://{app_url}/api/prov/spadir.xml"
-                  f"</XML_Directory_Service_URL>")
+    # same parameter names as the SPA profile — MPP inherited the SPA
+    # namespace, and those are the spellings this app has proven
+    xmldir = _spa_xml_services(app_url)
     return f"""<flat-profile>
 <Time_Zone>{_gmt_string(gmt_offset_sec)}</Time_Zone>
 <Primary_NTP_Server>{server_ip}</Primary_NTP_Server>{xmldir}
@@ -800,7 +878,7 @@ def spa_directory_page(entries, page):
 def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                        directory_entries=None, app_url=None, models=None,
                        access_digit=None, sip_transport="udp",
-                       firmware_load=None):
+                       firmware_load=None, idle_seconds=0):
     """All bootstrap files for currently provisioned pools.
     Returns {filename: content}.
 
@@ -870,7 +948,8 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                 mac, number, label, server_ip,
                 gmt_offset_sec=gmt_offset_sec, transport=sip_transport,
                 firmware_load=load_for(model if model in CNF_MODELS
-                                       else "cisco88xx"))
+                                       else "cisco88xx"),
+                app_url=app_url, idle_seconds=idle_seconds)
         if model in ("auto", "cisco7960"):
             want_79xx = True
             files[sip79xx_filename(mac)] = sip79xx_phone_cnf(number, label, mac)
@@ -884,7 +963,8 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
         files[DIALPLAN_CNF_FILE] = dialplan_xml(ext_lengths, access_digit)
     if want_79xx:
         files["SIPDefault.cnf"] = sip79xx_default_cnf(
-            server_ip, gmt_offset_sec, image_version=load_for("cisco7960"))
+            server_ip, gmt_offset_sec, image_version=load_for("cisco7960"),
+            app_url=app_url)
         files[DIALPLAN_79XX_FILE] = dialplan_79xx_xml(ext_lengths, access_digit)
     if want_mpp:
         for fn in mpp_model_files():

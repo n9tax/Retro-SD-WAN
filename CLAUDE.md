@@ -119,6 +119,28 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   OpenSSH on a 100x500 pty with legacy kex/hostkey algos for old IOS;
   never use subprocess preexec_fn (deadlocked Flask once).
 
+## XML phone services (`router/xmlapps.py`, `/api/xml/*`)
+- Apps behind the phones' own Services/Directories buttons: directory,
+  name search, live extension states, recent calls, optional idle screen.
+  Cisco only — Polycom doesn't speak CiscoIPPhone XML.
+- Only the four universal objects (Menu/Text/Directory/Input). NO
+  CiscoIPPhoneExecute and NO custom SoftKeyItems: the 7940/7960 SIP loads
+  don't implement either, and Directory objects already give Dial/EditDial
+  for free. A CiscoIPPhoneDirectory holds max 32 entries — the phone
+  silently drops the rest, hence paging at 30.
+- `/api/xml/` is auth-exempt like `/api/prov/` (a phone has nowhere to
+  type a password). Every route is wrapped so failures return a readable
+  CiscoIPPhoneText with HTTP 200 — a non-object response or an error code
+  shows up on the handset as a bare "XML Error".
+- URLs come from `phones.xml_service_urls()` so the file-based families
+  and the CME url commands can't drift. SIP phones carry them in their own
+  config (push files + power-cycle after a change); SCCP phones get them
+  from `telephony-service` → `url services|directories|messages|
+  information|idle` (Apply button), which is also why `url directories`
+  displaces CME's built-in local directory.
+- The extensions app runs 2-3 show commands, not the dashboard's full
+  sweep — a phone poking at it must not tie up the console.
+
 ## Conventions
 - User prefers app features over hand-fixing the router ("fix the program
   so it does what I need"). Config changes are running-config only — remind
