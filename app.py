@@ -7,6 +7,7 @@ provisioning, call routing, ethernet/VLAN management, switch port + PoE
 control, and call-history collection for simulated billing.
 """
 import base64
+import functools
 import json
 import os
 import re
@@ -29,6 +30,7 @@ from router import netmap as netmapmod
 from router import unifi as unifimod
 from router import switch as switchmod
 from router import phones as phonesmod
+from router import xmlapps as xmlmod
 from router import security as secmod
 from router import dialplan as dialplanmod
 from router import ivr as ivrmod
@@ -69,6 +71,10 @@ DEFAULT_SETTINGS = {
         "sip_transport": "udp",     # 88xx cnf.xml transport (CME is UDP)
         "firmware_load": "",        # 88xx load name; empty = leave alone
         "option_150": False,        # see phones.generate_cme_setup
+        # XML phone services (router/xmlapps.py). idle_seconds 0 = don't
+        # take over the phone's idle screen at all.
+        "idle_seconds": 0,
+        "idle_text": "",
     },
 }
 
@@ -206,8 +212,10 @@ def _val_err(e):
 
 @app.before_request
 def _ui_auth():
-    # Phones and the router fetch provisioning/media files unauthenticated.
-    if request.path.startswith(("/api/prov/", "/api/media/")):
+    # Phones and the router fetch provisioning/media files unauthenticated,
+    # and so do the phones' XML service screens — a phone has nowhere to
+    # type a password, and these are read-only views of show data.
+    if request.path.startswith(("/api/prov/", "/api/media/", "/api/xml/")):
         return None
     pw = load_settings().get("ui_password")
     if not pw:
@@ -1169,7 +1177,144 @@ def _prov_files(parsed, app_url=None):
         models=ph.get("models") or {},
         access_digit=(s.get("dial_plan") or {}).get("access_digit"),
         sip_transport=ph.get("sip_transport", "udp"),
-        firmware_load=ph.get("firmware_load", ""))
+        firmware_load=ph.get("firmware_load", ""),
+        idle_seconds=_idle_seconds(s))
+
+
+# ---------------- XML phone services (router/xmlapps.py) ----------------
+
+def _idle_seconds(settings=None):
+    """Idle screen only counts as configured when it has both a timeout and
+    something to say."""
+    ph = (settings or load_settings()).get("phones", {})
+    try:
+        secs = int(ph.get("idle_seconds") or 0)
+    except (TypeError, ValueError):
+        secs = 0
+    return secs if secs > 0 and (ph.get("idle_text") or "").strip() else 0
+
+
+def _xml(body):
+    return Response(body, mimetype="text/xml")
+
+
+def xml_app(fn):
+    """Phone screens must never 500: a phone renders a non-object response
+    as a bare "XML Error", which tells whoever is holding it nothing. Any
+    failure (dead session, router timeout) comes back as a readable screen
+    instead — and stays a 200, or the phone won't render it."""
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        try:
+            return _xml(fn(*a, **kw))
+        except Exception as e:            # noqa: BLE001 — last line of defence
+            app.logger.warning("xml app %s failed: %s", request.path, e)
+            return _xml(xmlmod.error(f"{type(e).__name__}: {e}"))
+    return wrapper
+
+
+def _xml_base():
+    return f"http://{_app_url()}/api/xml"
+
+
+# what the Services menu offers, in order
+XML_APPS = [("Show Directory", "dir.xml"),
+            ("Find a Name", "search.xml"),
+            ("Extensions", "extensions.xml"),
+            ("Recent Calls", "calls.xml")]
+
+
+@app.route("/api/xml/menu.xml")
+@xml_app
+def api_xml_menu():
+    return xmlmod.main_menu(_xml_base(), XML_APPS)
+
+
+@app.route("/api/xml/dir.xml")
+@xml_app
+def api_xml_dir():
+    return xmlmod.directory_menu(_load_directory(), _xml_base())
+
+
+@app.route("/api/xml/dir-<int:page>.xml")
+@xml_app
+def api_xml_dir_page(page):
+    return xmlmod.directory_page(_load_directory(), max(0, page))
+
+
+@app.route("/api/xml/search.xml")
+@xml_app
+def api_xml_search():
+    q = request.values.get("q")
+    if q is None:
+        return xmlmod.search_form(f"{_xml_base()}/search.xml")
+    return xmlmod.search_results(_load_directory(), q)
+
+
+@app.route("/api/xml/extensions.xml")
+@xml_app
+def api_xml_extensions():
+    """Live extension states. Cheaper than the dashboard's poll on purpose:
+    the roster comes from the cached parsed config, and only the two (three
+    with SCCP phones) show commands that decide registered / on-a-call are
+    run — a phone poking at this shouldn't tie up the console for a
+    dashboard-sized sweep. Analog hook detail is skipped for the same
+    reason; a busy analog port still shows up via the active-call table."""
+    dev = hub.default_id("router")
+    parsed = parsed_or_refresh(dev)
+    sess = hub.session(dev)
+    regs = phonesmod.parse_sip_registrar(
+        sess.run("show sip-ua status registrar", timeout=30))
+    calls = phonesmod.parse_active_calls_brief(
+        sess.run("show call active voice brief", timeout=30))
+    eph = None
+    if parsed.get("ephones"):
+        eph = phonesmod.parse_ephone_status(sess.run("show ephone", timeout=45))
+    grid = phonesmod.build_extension_grid(parsed, {}, calls, regs, eph)
+    return xmlmod.extensions_screen(grid)
+
+
+@app.route("/api/xml/calls.xml")
+@xml_app
+def api_xml_calls():
+    s = load_settings()
+    return xmlmod.recent_calls_screen(
+        store.calls(rate_per_minute=s["billing"]["rate_per_minute"],
+                    minimum_sec=s["billing"]["minimum_sec"]))
+
+
+@app.route("/api/xml/idle.xml")
+@xml_app
+def api_xml_idle():
+    ph = load_settings().get("phones", {})
+    return xmlmod.idle_screen((ph.get("idle_text") or "").strip()
+                              or "Retro SD-WAN")
+
+
+@app.route("/api/phones/xmlurls", methods=["GET", "POST"])
+def api_phones_xmlurls():
+    """GET the service URLs (for the UI to show), POST to point SCCP phones
+    at them via telephony-service. The SIP families carry these URLs in
+    their own config files, so they pick them up on the next file push."""
+    s = load_settings()
+    idle = _idle_seconds(s)
+    urls = phonesmod.xml_service_urls(_app_url(), idle)
+    if request.method == "GET":
+        return jsonify({"urls": urls, "apps": XML_APPS,
+                        "idle_seconds": idle,
+                        "idle_text": s["phones"].get("idle_text", ""),
+                        "sccp": bool(parsed_or_refresh(
+                            req_device("router"))["telephony_service"])})
+    dev = req_device("router")
+    body = request.json or {}
+    cmds = phonesmod.generate_sccp_service_urls(
+        _app_url(), idle, remove=bool(body.get("remove")))
+    if body.get("preview"):
+        return jsonify({"commands": cmds})
+    results, errors = hub.session(dev).apply_config(cmds, timeout=60)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "urls": urls,
+                    "results": results, "errors": errors})
 
 
 @app.route("/api/prov/spadir.xml")

@@ -523,6 +523,37 @@
       <pre id="rsa-out" class="mono-block" hidden></pre>
     </div>
     <div class="panel">
+      <h2>XML phone services
+        <span class="right">
+          <button id="xml-apply" class="accent small"
+            title="point the Services/Directories buttons of SCCP phones at these apps">Apply to SCCP phones</button>
+          <button id="xml-remove" class="small">Remove</button>
+        </span>
+      </h2>
+      <p class="hint">Little apps the phones themselves can open from their
+        Services and Directories buttons &mdash; the show directory, a name search,
+        live extension states and the call log &mdash; served straight out of this app,
+        no phone-side software. Cisco only: Polycoms don't speak this protocol and use
+        the pushed contact directory instead.</p>
+      <p class="hint">Cisco SIP phones (SPA, 88xx/78xx, 79x1, 7940/7960, MPP) carry these
+        URLs in their own config files &mdash; hit <b>Push provisioning files</b> above and
+        power-cycle after changing them. SCCP phones get them from CME instead, which is
+        what the button here writes (<span class="mono">telephony-service</span> &rarr;
+        <span class="mono">url services</span> / <span class="mono">directories</span>).</p>
+      <div class="form-row">
+        <label>Idle screen after <input id="xml-idle-secs" type="number" min="0" max="3600"
+          style="width:5em" placeholder="0"> s</label>
+        <label>Idle text <input id="xml-idle-text" placeholder="(off — leave empty)"
+          style="width:22em"></label>
+        <button id="xml-idle-save" class="small">Save idle screen</button>
+      </div>
+      <table id="xml-table">
+        <thead><tr><th>Phone button</th><th>App</th><th>URL</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <pre id="xml-out" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
       <h2>Phone directory <span id="dir-count" class="hint" style="margin:0"></span>
         <span class="right"><button id="dir-save" class="accent small">Save directory</button></span>
       </h2>

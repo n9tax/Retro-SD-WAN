@@ -912,6 +912,7 @@ $("#ph-proto").addEventListener("change", syncTypeField);
 fillModelSelect();
 async function loadPhones() {
   loadDirectory().catch(() => {});
+  loadXmlApps().catch(() => {});
   const d = await api("/api/phones");
   fillModelSelect(d.phone_models);
   $("#ph-type-list").innerHTML = (d.sccp_types || []).map(
@@ -1051,6 +1052,53 @@ $("#phone-push").addEventListener("click", (e) =>
     await loadPhones();
   })
 );
+// ---------- XML phone services ----------
+const XML_BUTTONS = { services: "Services", directories: "Directories",
+                      messages: "Messages", information: "Information",
+                      idle: "Idle screen" };
+async function loadXmlApps() {
+  const d = await api("/api/phones/xmlurls");
+  $("#xml-idle-secs").value = d.idle_seconds || "";
+  $("#xml-idle-text").value = d.idle_text || "";
+  const rows = Object.entries(d.urls).map(([k, url]) => {
+    // the menu URL is what the Services key opens; name the app it lands on
+    const app = k === "services" ? "menu of all apps"
+              : k === "directories" ? "show directory"
+              : k === "messages" ? "recent calls"
+              : k === "information" ? "extension states" : "idle text";
+    return `<tr><td>${XML_BUTTONS[k] || k}</td><td>${app}</td>
+      <td><a href="${url}" target="_blank" class="mono">${url}</a></td></tr>`;
+  }).join("");
+  $("#xml-table tbody").innerHTML = rows ||
+    `<tr><td colspan="3">no app URL yet — is this app reachable by name/IP?</td></tr>`;
+  $("#xml-apply").disabled = !d.sccp;
+  $("#xml-apply").title = d.sccp ? "" :
+    "telephony-service is not enabled — SCCP phones aren't in use";
+}
+function xmlUrlsPost(body, done) {
+  return async (e) => busy(e.target, async () => {
+    const r = await api("/api/phones/xmlurls", { body });
+    $("#xml-out").hidden = false;
+    $("#xml-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+                       : "✓ applied — power-cycle the SCCP phones to pick it up");
+    toast(r.errors.length ? "errors — see output" : done, !!r.errors.length);
+    await loadXmlApps();
+  });
+}
+$("#xml-apply").addEventListener("click", xmlUrlsPost({}, "service URLs applied"));
+$("#xml-remove").addEventListener("click",
+  xmlUrlsPost({ remove: true }, "service URLs removed"));
+$("#xml-idle-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/settings", { body: { phones: {
+      idle_seconds: parseInt($("#xml-idle-secs").value || "0", 10) || 0,
+      idle_text: $("#xml-idle-text").value.trim() } } });
+    toast("idle screen saved — Push provisioning files, or re-apply to SCCP phones");
+    await loadXmlApps();
+  })
+);
+
 async function loadDirectory() {
   const d = await api("/api/phones/directory");
   $("#dir-count").textContent = d.entries.length + " entries";
