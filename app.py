@@ -61,7 +61,13 @@ DEFAULT_SETTINGS = {
     "listen": {"host": "0.0.0.0", "port": 8080},
     "https": {"enabled": False},
     "ui_password": "",
-    "phones": {"gmt_offset_sec": -18000},  # phone display timezone (UTC-5)
+    "phones": {
+        "gmt_offset_sec": -18000,   # phone display timezone (UTC-5)
+        "models": {},               # flat MAC -> phones.PHONE_MODELS key
+        "sip_transport": "udp",     # 88xx cnf.xml transport (CME is UDP)
+        "firmware_load": "",        # 88xx load name; empty = leave alone
+        "option_150": False,        # see phones.generate_cme_setup
+    },
 }
 
 _settings_lock = threading.Lock()
@@ -813,17 +819,19 @@ def _cme_server_ip(parsed):
 def api_phones():
     dev = req_device("router")
     parsed = parsed_or_refresh(dev)
+    models = load_settings().get("phones", {}).get("models", {})
     dn_by_id = {d["id"]: d for d in parsed["voice_register_dns"]}
     phones = []
     for p in parsed["voice_register_pools"]:
         dn = dn_by_id.get(p.get("dns", {}).get(1))
+        mac = p.get("mac") if p.get("mac") and not p["mac"].startswith("ip:") else None
         phones.append({
             "protocol": "sip",
             "pool_id": p["id"], "mac": p.get("mac"),
             "number": dn.get("number") if dn else None,
             "label": p.get("description") or (dn.get("name") if dn else None),
-            "vendor": phonesmod.vendor_for_mac(p["mac"])
-                      if p.get("mac") and not p["mac"].startswith("ip:") else "?",
+            "vendor": phonesmod.vendor_for_mac(mac) if mac else "?",
+            "model": models.get(phonesmod.mac_flat(mac), "auto") if mac else "",
         })
     edn_by_id = {d["id"]: d for d in parsed["ephone_dns"]}
     for e in parsed["ephones"]:
@@ -835,6 +843,10 @@ def api_phones():
             "number": dn.get("number") if dn else None,
             "label": dn.get("name") if dn else None,
             "vendor": "cisco-sccp",
+            # CME writes these phones' config itself, so the ephone's own
+            # `type` is the useful identity, not one of our model keys
+            "model": "cisco79xx-sccp",
+            "phone_type": e.get("type") or "",
         })
     return jsonify({
         "global": parsed["voice_register_global"],
@@ -842,6 +854,9 @@ def api_phones():
         "phones": phones,
         "server_ip": _cme_server_ip(parsed),
         "tftp_files": parsed["tftp_server_files"],
+        "phone_models": phonesmod.PHONE_MODELS,
+        "sccp_types": phonesmod.SCCP_TYPES,
+        "option_150": bool(load_settings().get("phones", {}).get("option_150")),
     })
 
 
@@ -880,16 +895,21 @@ def api_phones_setup():
     parsed = parsed_or_refresh(dev)
     body = request.json or {}
     src = body.get("source_ip") or _cme_server_ip(parsed)
+    s = load_settings()
+    opt150 = bool(body.get("option_150", s.get("phones", {}).get("option_150")))
     cmds = phonesmod.generate_cme_setup(
         src,
         max_pool=int(body.get("max_pool", 42)),
-        max_dn=int(body.get("max_dn", 100)))
+        max_dn=int(body.get("max_dn", 100)),
+        option_150=opt150)
     # telephony-service (SCCP) is opt-in: merely having it enabled makes
     # SPA5xx phones auto-detect "CME" and flip into SPCP mode, which
     # CME 7.1 cannot register (StationSPCPRegisterTokenReject).
     if body.get("enable_sccp"):
         cmds += phonesmod.generate_sccp_setup(src)
     results, errors = hub.session(dev).apply_config(cmds)
+    s["phones"]["option_150"] = opt150
+    save_settings(s)
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds,
                     "results": results, "errors": errors})
@@ -901,13 +921,26 @@ def api_phones_apply():
     parsed = parsed_or_refresh(dev)
     body = request.json or {}
     phone = body.get("phone", {})
+    delete = body.get("delete", False)
     if phone.get("protocol") == "sccp":
-        cmds = phonesmod.generate_sccp_phone(parsed, phone,
-                                             delete=body.get("delete", False))
+        cmds = phonesmod.generate_sccp_phone(parsed, phone, delete=delete)
     else:
-        cmds = phonesmod.generate_sip_phone(parsed, phone,
-                                            delete=body.get("delete", False))
+        cmds = phonesmod.generate_sip_phone(parsed, phone, delete=delete)
     results, errors = hub.session(dev).apply_config(cmds, timeout=60)
+    # remember which phone family this MAC is, so only its own bootstrap
+    # files get generated — nothing on the router can hold this (CME 7.1
+    # has no 'type 8841'), so it lives in our settings keyed by MAC
+    if phone.get("mac"):
+        flat = phonesmod.mac_flat(phone["mac"])
+        model = (phone.get("model") or "").strip()
+        if flat and (delete or model in phonesmod.PHONE_MODELS):
+            s = load_settings()
+            s["phones"].setdefault("models", {})
+            if delete:
+                s["phones"]["models"].pop(flat, None)
+            else:
+                s["phones"]["models"][flat] = model
+            save_settings(s)
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds,
                     "results": results, "errors": errors})
@@ -964,6 +997,23 @@ def _app_url():
     return f"{host}:{load_settings()['listen']['port']}"
 
 
+def _prov_files(parsed, app_url=None):
+    """Bootstrap files for every provisioned phone. app_url is left out
+    when only the file NAMES matter (the push loop) — it changes content,
+    never names, so both callers always agree on the file list."""
+    s = load_settings()
+    ph = s.get("phones", {})
+    return phonesmod.provisioning_files(
+        parsed, _cme_server_ip(parsed),
+        ph.get("gmt_offset_sec", -18000),
+        _load_directory(),
+        app_url=app_url,
+        models=ph.get("models") or {},
+        access_digit=(s.get("dial_plan") or {}).get("access_digit"),
+        sip_transport=ph.get("sip_transport", "udp"),
+        firmware_load=ph.get("firmware_load", ""))
+
+
 @app.route("/api/prov/spadir.xml")
 def api_prov_spadir_menu():
     return Response(
@@ -982,11 +1032,7 @@ def api_prov_spadir_page(page):
 def api_prov_file(fname):
     dev = hub.default_id("router")
     parsed = parsed_or_refresh(dev)
-    files = phonesmod.provisioning_files(
-        parsed, _cme_server_ip(parsed),
-        load_settings().get("phones", {}).get("gmt_offset_sec", -18000),
-        _load_directory(),
-        app_url=_app_url())
+    files = _prov_files(parsed, app_url=_app_url())
     if fname not in files:
         return api_error(f"no provisioning file {fname!r}", 404)
     return Response(files[fname], mimetype="text/plain")
@@ -999,10 +1045,7 @@ def api_phones_pushfiles():
     dev = req_device("router")
     parsed = parsed_or_refresh(dev)
     sess = hub.session(dev)
-    files = phonesmod.provisioning_files(
-        parsed, _cme_server_ip(parsed),
-        load_settings().get("phones", {}).get("gmt_offset_sec", -18000),
-        _load_directory())
+    files = _prov_files(parsed)
 
     # the router reaches this app at the local IP of our session socket
     app_ip = None

@@ -427,6 +427,10 @@
         <span class="right"><button id="cme-setup" class="accent small">Enable / update registrar</button></span>
       </h2>
       <div id="cme-status" class="hint">&hellip;</div>
+      <label class="checkbox"><input id="cme-opt150" type="checkbox"
+        title="Cisco 88xx/79xx look for the TFTP server in option 150 first; a factory-fresh SPA5xx that sees it flips to SPCP mode, which CME 7.1 can't register">
+        hand out DHCP option 150 (Cisco 88xx/79xx want it &mdash; breaks
+        factory-state SPA5xx)</label>
     </div>
     <div class="panel">
       <h2>Detected on switch <button id="phone-scan" class="small">&#8635; Scan</button></h2>
@@ -443,14 +447,20 @@
         </span>
       </h2>
       <table id="phone-table">
-        <thead><tr><th>Pool</th><th>Vendor</th><th>MAC</th><th>Extension</th><th>Label</th><th></th></tr></thead>
+        <thead><tr><th>Pool</th><th>Model</th><th>MAC</th><th>Extension</th><th>Label</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
       <div class="form-row" id="phone-editor" hidden>
         <label>Protocol <select id="ph-proto">
-          <option value="sip">SIP (Polycom, SPA in SIP mode)</option>
+          <option value="sip">SIP (Polycom, SPA, Cisco 88xx)</option>
           <option value="sccp">SCCP (Cisco / SPA in SPCP mode)</option>
         </select></label>
+        <label>Model <select id="ph-model"
+          title="which bootstrap files get generated for this MAC"></select></label>
+        <label id="ph-type-wrap" hidden>SCCP type <input id="ph-type" list="ph-type-list"
+          placeholder="7960" style="width:6em"
+          title="ephone type — CME needs it to build the right config for a 79xx on SCCP">
+          <datalist id="ph-type-list"></datalist></label>
         <label>MAC <input id="ph-mac" placeholder="e8b7.4815.9967" style="width:11em"></label>
         <label>Extension <input id="ph-num" style="width:6em"></label>
         <label>Label <input id="ph-label" placeholder="front desk"></label>
@@ -462,8 +472,29 @@
       <pre id="phone-out" class="mono-block" hidden></pre>
       <p class="hint">Flow: enable the registrar once &rarr; add phones (or provision straight
         from the Detected list) &rarr; Push provisioning files &rarr; power-cycle the phone
-        (toggle PoE on its switch port). Cisco SPA and Polycom phones fetch their config
-        from the router via TFTP (DHCP options 150/66) and register over SIP.</p>
+        (toggle PoE on its switch port). Cisco SPA, Cisco 88xx/78xx/79xx and Polycom
+        phones fetch their config from the router via TFTP (DHCP options 150/66) and
+        register over SIP.</p>
+      <p class="hint"><b>Cisco 79xx.</b> CME 7.1 natively supports these, but only over
+        <b>SCCP</b> &mdash; pick protocol SCCP, set the <b>SCCP type</b> (7960, 7941,
+        7970&hellip;) and CME builds the phone's config itself; there is nothing to push.
+        That is the path to take with an ex-CUCM 79xx. Running one on SIP instead needs a
+        SIP firmware load already on the phone: 79x1 and later then use the same
+        <span class="mono">SEP&lt;MAC&gt;.cnf.xml</span> as the 88xx, while a 7940/7960
+        takes the older <span class="mono">SIPDefault.cnf</span> +
+        <span class="mono">SIP&lt;MAC&gt;.cnf</span> pair. This app does not host phone
+        firmware, so it can't convert an SCCP phone to SIP.</p>
+      <p class="hint"><b>Cisco 8841 / 78xx notes.</b> An ex-CUCM 8841 needs a factory reset
+        (Applications &rarr; Admin Settings &rarr; Reset Settings &rarr; All) or its locked
+        trust list ignores our config. It looks for the TFTP server in DHCP option 150
+        first &mdash; either tick the option-150 box above or set TFTP Server 1 by hand
+        (Admin Settings &rarr; Network Setup &rarr; IPv4). The file it fetches is
+        <span class="mono">SEP&lt;MAC&gt;.cnf.xml</span> plus the shared
+        <span class="mono">dialplan88.xml</span> (built from the extension digit-lengths and
+        the dial plan's access digit, so numbers dial without the 10s wait); a
+        &ldquo;file not found&rdquo; for <span class="mono">.sgn</span>/CTL/ITL names in
+        the router's TFTP log on the way past is normal. Pick
+        <b>MPP / 3PCC</b> instead if the phone runs multiplatform firmware.</p>
     </div>
     <div class="panel">
       <h2>Remote SIP account</h2>
