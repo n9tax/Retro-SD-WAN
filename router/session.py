@@ -256,7 +256,8 @@ class RouterSession:
             self.ensure_connected()
             try:
                 self._exec_raw("configure terminal", timeout=10)
-            except RouterError:
+            except (RouterError, ConnectionError, OSError):
+                # dead transport (vty idle timeout, dropped ssh) — resync
                 self.connect()
                 self._exec_raw("configure terminal", timeout=10)
             try:
@@ -264,7 +265,15 @@ class RouterSession:
                     line = line.strip()
                     if not line or line.startswith("!"):
                         continue
-                    out = self._exec_raw(line, timeout=timeout)
+                    try:
+                        out = self._exec_raw(line, timeout=timeout)
+                    except (ConnectionError, OSError) as e:
+                        # mid-apply drop: don't blind-retry config lines —
+                        # report cleanly so the user re-checks and re-applies
+                        raise RouterError(
+                            f"connection lost while applying '{line}' — "
+                            f"lines before it are in; verify and re-apply "
+                            f"({e})") from e
                     results.append({"command": line, "output": out})
                     if any(l.strip().startswith("%")
                            and not SYSLOG_RE.match(l.strip())
@@ -274,7 +283,7 @@ class RouterSession:
             finally:
                 try:
                     self._exec_raw("end", timeout=10)
-                except RouterError:
+                except (RouterError, ConnectionError, OSError):
                     pass
         return results, errors
 

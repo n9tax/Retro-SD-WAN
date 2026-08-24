@@ -807,7 +807,9 @@ def generate_remote_sip_account(parsed, acct):
     if not re.match(r"^[A-Za-z0-9_.-]{4,64}$", password):
         raise ValidationError("password: 4-64 chars, letters/digits/._-")
     label = (acct.get("label") or "").strip()
-    subnet = (acct.get("subnet") or "0.0.0.0 0.0.0.0").strip().replace("/", " ")
+    subnet = (acct.get("subnet") or "").strip().replace("/", " ")
+    if subnet.lower() in ("", "any", "anywhere", "all"):
+        subnet = "0.0.0.0 0.0.0.0"
     if not re.match(r"^\d+\.\d+\.\d+\.\d+ \d+\.\d+\.\d+\.\d+$", subnet):
         raise ValidationError(
             "subnet must be 'network mask', e.g. 10.1.2.0 255.255.255.0 "
