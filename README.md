@@ -35,6 +35,11 @@ show-floor jobs:
   profile for MPP/3PCC firmware, plus dial rules in each family's dialect. 79xx
   phones can also run SCCP, which CME provisions itself (just set the ephone
   type). Power-cycle a phone remotely by toggling PoE on its switch port.
+- **XML phone services** — apps the Cisco phones open from their own Services and
+  Directories buttons: the show directory, a name search, live extension states and
+  the call log, plus an optional idle screen. Served straight from this app as
+  CiscoIPPhone XML objects, with the URLs baked into each SIP family's config file
+  or, for SCCP phones, applied to CME with `telephony-service` url commands.
 - **Extension grid** (dashboard) — live status box per extension: on hook, off hook,
   ringing, connected → peer number, SIP registered/offline. Polls the router every
   8 s while the dashboard is open (from `show voice port summary`,
