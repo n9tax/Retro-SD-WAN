@@ -896,6 +896,7 @@ function modelFromPlatform(platform) {
   if (/\b(88\d\d|78\d\d)\b/.test(p)) return "cisco88xx";
   if (/\b79\d\d\b/.test(p)) return "cisco79xx-sccp";
   if (p.includes("spa")) return "spa5xx";
+  if (p.includes("soundpoint") || p.includes("spip")) return "polycom-soundpoint";
   if (p.includes("polycom") || p.includes("vvx")) return "polycom";
   return "auto";
 }
