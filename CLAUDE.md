@@ -76,6 +76,14 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - SPA5xx: no XML attributes in flat profile, no option 150 (SPCP bait),
   resync via http://IP/admin/resync. VVX: local dir wins until
   "Reset Local Configuration" (admin 456).
+- Polycom VVX and SoundPoint IP (550/650/33x) share one `<mac>-reg.cfg`
+  shape, so keep UCS-5-only params (`up.`, `lcl.`, `feature.`) OUT of it
+  — SoundPoint firmware stops at UC Software 4.0.x and silently ignores
+  them. `APP_FILE_PATH` in the master config is empty on purpose (no
+  firmware hosted here, and the two families need different images).
+  `dialplan.digitmap` is what makes a 4-digit extension dial on the last
+  digit; the trailing `x.T` catch-all keeps
+  `dialplan.impossibleMatchHandling` out of the picture.
 - Cisco 88xx/78xx: CME 7.1 predates them (no `type 8841`, `create
   profile` won't write them a cnf.xml), so it's a plain MAC-identified
   `voice register pool` and the app hand-builds the CUCM device config —

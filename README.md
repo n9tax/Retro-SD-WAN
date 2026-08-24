@@ -23,12 +23,14 @@ show-floor jobs:
   assignment, descriptions, per-port power draw and detected powered devices;
   VLAN create/delete.
 - **Call routing** — browse, create, edit, and delete POTS and VoIP dial peers.
-- **Phones** — provision Cisco SPA, Cisco 88xx/78xx/79xx and Polycom VVX phones
-  against the router's CME registrar: one-click registrar setup (incl. DHCP
+- **Phones** — provision Cisco SPA, Cisco 88xx/78xx/79xx, Polycom VVX and Polycom
+  SoundPoint IP phones against the router's CME registrar: one-click registrar
+  setup (incl. DHCP
   options 150/66), phone discovery from the switch (CDP + PoE), per-phone
   extension/label/model, and generated bootstrap files pushed into router flash
   over HTTP and served to the phones by the router's own TFTP server — SPA
-  flat-profile XML, Polycom UCS cfg, CUCM-style `SEP<MAC>.cnf.xml` for
+  flat-profile XML, Polycom master config + per-MAC reg cfg (VVX and
+  SoundPoint IP alike), CUCM-style `SEP<MAC>.cnf.xml` for
   88xx/78xx/79x1 on SIP, `SIPDefault.cnf` + `SIP<MAC>.cnf` for 7940/7960, flat
   profile for MPP/3PCC firmware, plus dial rules in each family's dialect. 79xx
   phones can also run SCCP, which CME provisions itself (just set the ephone

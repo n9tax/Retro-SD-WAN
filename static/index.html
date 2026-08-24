@@ -475,6 +475,14 @@
         (toggle PoE on its switch port). Cisco SPA, Cisco 88xx/78xx/79xx and Polycom
         phones fetch their config from the router via TFTP (DHCP options 150/66) and
         register over SIP.</p>
+      <p class="hint"><b>Polycom.</b> A VVX and a SoundPoint IP (550/650/33x) take the
+        same <span class="mono">&lt;MAC&gt;-reg.cfg</span>, reached via the shared
+        <span class="mono">000000000000.cfg</span> master config &mdash; nothing
+        UC-Software-5-only goes in it, because the SoundPoint family stops at 4.0.x.
+        Both get a <span class="mono">dialplan.digitmap</span> built from the show's
+        extension lengths, so a 4-digit number dials on the last digit instead of
+        waiting out the interdigit timer. The phone's own local directory wins over the
+        pushed one until you do Reset Local Configuration (admin password 456).</p>
       <p class="hint"><b>Cisco 79xx.</b> CME 7.1 natively supports these, but only over
         <b>SCCP</b> &mdash; pick protocol SCCP, set the <b>SCCP type</b> (7960, 7941,
         7970&hellip;) and CME builds the phone's config itself; there is nothing to push.

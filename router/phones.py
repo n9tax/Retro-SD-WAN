@@ -273,25 +273,59 @@ def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None):
 
 
 def polycom_master():
-    """000000000000.cfg — points every Polycom at its per-MAC reg file."""
+    """000000000000.cfg — points every Polycom at its per-MAC reg file.
+
+    APP_FILE_PATH is deliberately EMPTY: this app hosts no Polycom
+    firmware, and a fleet mixing a VVX600 with a SoundPoint IP 550 has no
+    single sip.ld to point at anyway (the images are per-model, and a
+    SoundPoint stops at UC Software 4.0.x while the VVX runs 5.x+). Empty
+    means "don't try to update the app", which is the same rule applied to
+    loadInformation on the 88xx and image_version on a 7960."""
     return """<?xml version="1.0" standalone="yes"?>
-<APPLICATION APP_FILE_PATH="sip.ld"
+<APPLICATION APP_FILE_PATH=""
  CONFIG_FILES="[PHONE_MAC_ADDRESS]-reg.cfg"
  MISC_FILES="" LOG_FILE_DIRECTORY="" OVERRIDES_DIRECTORY=""
  CONTACTS_DIRECTORY="" LICENSE_DIRECTORY=""/>
 """
 
 
-def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000):
-    """<mac>-reg.cfg — minimal UCS registration parameters for a VVX.
-    The line-key label shows the NUMBER; the friendly name rides displayName."""
+def polycom_digitmap(ext_lengths, access_digit=None):
+    """dialplan.digitmap — Polycom's egrep-ish dial plan: 'x' is one digit,
+    '.' repeats the previous element, 'T' waits out the interdigit timer,
+    '|' separates rules.
+
+    Exact-length extension rules dial on the last digit with no timer at
+    all, which is the whole point; the trailing 'x.T' catch-all keeps
+    anything unusual dialable instead of tripping the impossible-match
+    handler, so dialplan.impossibleMatchHandling can stay at its default."""
+    rules = ["911"]
+    rules += ["x" * n for n in sorted({int(n) for n in ext_lengths})]
+    a = str(access_digit or "").strip()
+    if re.match(r"^\d$", a):
+        rules += [f"{a}xxxxxxxxxxx", f"{a}xxxxxxxxxx", f"{a}xxxxxxx"]
+    rules.append("x.T")
+    return "|".join(rules)
+
+
+def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
+                digitmap=None):
+    """<mac>-reg.cfg — minimal registration parameters for a Polycom.
+    The line-key label shows the NUMBER; the friendly name rides displayName.
+
+    Every parameter here exists in UC Software 4.0.x, the last release the
+    SoundPoint IP family supports, so one file serves both a SoundPoint IP
+    550 and a VVX600 — nothing UCS-5-only (no `up.`/`lcl.` extras) belongs
+    in here or the SoundPoint quietly ignores half its config."""
     disp = label or number
+    dial = ""
+    if digitmap:
+        dial = f'\n  <dialplan dialplan.digitmap="{_x(digitmap)}"/>'
     return f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <polycomConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <reg
     reg.1.address="{number}"
     reg.1.label="{number}"
-    reg.1.displayName="{disp}"
+    reg.1.displayName="{_x(disp)}"
     reg.1.type="private"
     reg.1.server.1.address="{server_ip}"
     reg.1.server.1.port="5060"
@@ -300,7 +334,7 @@ def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000):
   />
   <voIpProt voIpProt.server.1.address="{server_ip}" voIpProt.server.1.port="5060"/>
   <tcpIpApp tcpIpApp.sntp.address="{server_ip}"
-    tcpIpApp.sntp.gmtOffset="{int(gmt_offset_sec)}"/>
+    tcpIpApp.sntp.gmtOffset="{int(gmt_offset_sec)}"/>{dial}
 </polycomConfig>
 """
 
@@ -324,13 +358,18 @@ def polycom_directory(entries):
             "\n </item_list>\n</directory>\n")
 
 
+# Polycom/Poly OUIs, covering both the VVX era and the older SoundPoint IP
+# gear (which is nearly always 0004f2).
+POLYCOM_OUIS = ("0004f2", "64167f", "00907a", "48257b")
+
+
 def vendor_for_mac(mac):
     """Rough vendor guess from OUI. Cisco ships SPA5xx, 88xx enterprise and
     88xx MPP phones under the same OUIs, so anything not obviously Polycom
     is just "cisco" — which of the Cisco bootstrap files a phone gets is
     decided by its stored model (see PHONE_MODELS), not by its MAC."""
     flat = mac_flat(mac)
-    if flat.startswith(("0004f2", "64167f")):
+    if flat.startswith(POLYCOM_OUIS):
         return "polycom"
     return "cisco"
 
@@ -349,7 +388,11 @@ PHONE_MODELS = {
     "cisco7960": "Cisco 7940 / 7960 (SIP firmware)",
     "cisco79xx-sccp": "Cisco 79xx on SCCP (CME writes the config)",
     "polycom": "Polycom VVX",
+    "polycom-soundpoint": "Polycom SoundPoint IP (550 / 650 / 33x)",
 }
+
+# families that boot from the Polycom master config + <mac>-reg.cfg pair
+POLYCOM_MODELS = ("polycom", "polycom-soundpoint")
 
 # families that boot from a CUCM-style SEP<MAC>.cnf.xml
 CNF_MODELS = ("cisco88xx", "cisco79xx")
@@ -774,6 +817,11 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
             return firmware_load.get(model) or ""
         return firmware_load or ""
 
+    def model_for(mac):
+        """Pinned model wins; otherwise the OUI can still spot a Polycom."""
+        return models.get(mac_flat(mac)) or (
+            "polycom" if vendor_for_mac(mac) == "polycom" else "auto")
+
     ext_lengths = extension_lengths(parsed)
     files = {"000000000000.cfg": polycom_master()}
     for fn in SPA_MODEL_FILES:
@@ -784,7 +832,7 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
         for p in parsed.get("voice_register_pools", []):
             mac = p.get("mac")
             if mac and not mac.startswith("ip:") \
-                    and vendor_for_mac(mac) == "polycom":
+                    and model_for(mac) in POLYCOM_MODELS:
                 files[f"{mac_flat(mac)}-directory.xml"] = dir_xml
     # a MAC provisioned as an SCCP ephone gets its cnf.xml from CME's own
     # create-cnf-files (system:/its/), so never shadow it from flash
@@ -802,11 +850,13 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
         number = dn["number"]
         label = p.get("description") or dn.get("name") or number
         flat = mac_flat(mac)
-        model = models.get(flat) or ("polycom" if vendor_for_mac(mac) == "polycom"
-                                     else "auto")
-        if model == "polycom":
-            files[f"{flat}-reg.cfg"] = polycom_reg(number, label, server_ip,
-                                                   gmt_offset_sec)
+        model = model_for(mac)
+        if model in POLYCOM_MODELS:
+            # one file shape for both: a SoundPoint IP 550 on UC Software
+            # 4.0.x and a VVX600 on 5.x+ take the same parameters
+            files[f"{flat}-reg.cfg"] = polycom_reg(
+                number, label, server_ip, gmt_offset_sec,
+                digitmap=polycom_digitmap(ext_lengths, access_digit))
             continue
         if model == "cisco79xx-sccp":
             continue        # CME's create-cnf-files owns this phone's config
