@@ -540,10 +540,22 @@ def api_interfaces():
 def api_switch_port():
     dev = req_device("switch")
     body = request.json or {}
-    cmds = switchmod.generate_port_commands(body.get("port", ""),
-                                            body.get("set", {}))
+    changes = body.get("set", {})
+    cmds = switchmod.generate_port_commands(body.get("port", ""), changes)
+    # assigning an access VLAN? make sure every trunk on this switch
+    # carries it, or the new VLAN is an island (the classic gotcha)
+    trunks_updated = []
+    vlan = changes.get("vlan")
+    if changes.get("mode") != "trunk" and vlan not in (None, "", "trunk",
+                                                       "routed"):
+        trunks = switchmod.parse_trunk_allowed(
+            hub.session(dev).run("show interfaces trunk", timeout=60))
+        add_cmds, trunks_updated = switchmod.generate_trunk_vlan_add(
+            trunks, int(vlan), skip_port=body.get("port", ""))
+        cmds += add_cmds
     results, errors = hub.session(dev).apply_config(cmds)
     return jsonify({"ok": not errors, "commands": cmds,
+                    "trunks_updated": trunks_updated,
                     "results": results, "errors": errors})
 
 

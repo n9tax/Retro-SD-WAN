@@ -172,3 +172,62 @@ def generate_vlan_commands(vlan_id, name=None, delete=False):
         cmds.append(f" name {name}")
     cmds.append("exit")
     return cmds
+
+
+# ---------------- trunk allowed-vlan upkeep ----------------
+
+def expand_vlan_list(s):
+    """'1,10,20-22' -> {1,10,20,21,22}. all/1-4094/'' -> None (everything)."""
+    s = (s or "").strip().lower()
+    if s in ("", "all", "1-4094"):
+        return None
+    if s == "none":
+        return set()
+    out = set()
+    for part in s.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            out.update(range(int(a), int(b) + 1))
+        else:
+            out.add(int(part))
+    return out
+
+
+def parse_trunk_allowed(text):
+    """`show interfaces trunk` -> {short port: allowed-vlans string} from
+    the 'Vlans allowed on trunk' table (operational trunks only)."""
+    out, in_allowed = {}, False
+    for line in text.replace("\r", "").splitlines():
+        s = line.rstrip()
+        if s.startswith("Port") and "Vlans allowed on trunk" in s:
+            in_allowed = True
+            continue
+        if in_allowed:
+            m = re.match(r"^(\S+)\s+([\d,\-]+|none|all)$", s.strip())
+            if m:
+                out[m.group(1)] = m.group(2)
+            elif not s.strip() or s.startswith("Port"):
+                in_allowed = False
+    return out
+
+
+def generate_trunk_vlan_add(trunk_allowed, vlan_id, skip_port=None):
+    """Allow vlan_id on every trunk whose explicit allowed list is missing
+    it (trunks allowing everything need nothing). Returns (cmds, ports)."""
+    vlan_id = int(vlan_id)
+    skip = short_ifname(skip_port or "")
+    cmds, updated = [], []
+    for port, allowed in sorted(trunk_allowed.items()):
+        if skip and short_ifname(port) == skip:
+            continue
+        vset = expand_vlan_list(allowed)
+        if vset is None or vlan_id in vset:
+            continue
+        cmds += [f"interface {port}",
+                 f" switchport trunk allowed vlan add {vlan_id}",
+                 "exit"]
+        updated.append(port)
+    return cmds, updated

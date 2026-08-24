@@ -159,6 +159,9 @@ class SSHTransport:
             "-oKexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1",
             "-oHostKeyAlgorithms=+ssh-rsa",
             "-oPubkeyAcceptedAlgorithms=+ssh-rsa",
+            # OpenSSH 10 dropped CBC ciphers from its defaults; IOS 15.0
+            # offers nothing else (aes*-cbc/3des-cbc).
+            "-oCiphers=+aes128-cbc,aes192-cbc,aes256-cbc,3des-cbc",
         ]
         # Run ssh on a real (non-controlling) pty sized WIDE, so the remote
         # device's terminal is wide too — otherwise IOS's line editor wraps

@@ -1106,6 +1106,8 @@ $("#spe-apply").addEventListener("click", (e) =>
     const r = await api("/api/switch/port", { body: { port, set } });
     toast(r.errors?.length ? port + ": errors — see console" : port + " updated",
           !!r.errors?.length);
+    if (r.trunks_updated?.length)
+      toast(`vlan ${set.vlan} also allowed on trunk ${r.trunks_updated.join(", ")}`);
     $("#sw-port-edit").hidden = true;
     await loadSwitchDash();
   })
@@ -1863,6 +1865,8 @@ async function applySwitchPort(idx, btn) {
     toast(r.errors.length
       ? p.port + ": errors — " + r.errors.map((x) => x.output).join("; ")
       : p.port + " updated", !!r.errors.length);
+    if (r.trunks_updated?.length)
+      toast(`vlan ${set.vlan} also allowed on trunk ${r.trunks_updated.join(", ")}`);
     await loadSwitch();
   });
 }
