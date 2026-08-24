@@ -2193,7 +2193,7 @@ const TAB_LOADERS = {
   security: loadSecurity,
   billing: loadBilling,
   config: loadRaw,
-  settings: loadSettings,
+  settings: async () => { await loadSettings(); loadUnifi().catch(() => {}); },
 };
 
 (async () => {
@@ -2309,3 +2309,42 @@ function renderNetmap() {
   svg.onpointerup = () => (drag = null);
 }
 $("#nm-refresh").addEventListener("click", (e) => busy(e.target, loadNetmap));
+
+// ---------- UniFi controller ----------
+async function loadUnifi() {
+  try {
+    const cfg = await api("/api/unifi/config");
+    $("#uf-url").value = cfg.url || "";
+    $("#uf-user").value = cfg.username || "";
+    $("#uf-site").value = cfg.site || "";
+    $("#uf-pass").placeholder = cfg.password_set ? "(kept if blank)" : "";
+    if (!cfg.url) return;
+    const d = await api("/api/unifi/overview");
+    if (!d.configured) return;
+    $("#uf-overview").innerHTML = `
+      <table><thead><tr><th>Device</th><th>Model</th><th>IP</th><th>State</th><th>Version</th><th>PoE in use</th></tr></thead>
+      <tbody>${d.devices.map((x) => `<tr>
+        <td>${x.name}</td><td>${x.model || ""}</td><td>${x.ip || ""}</td>
+        <td>${x.state === 1 ? "online" : `<span style="color:#ff3b30">offline</span>`}</td>
+        <td>${x.version || ""}</td>
+        <td>${x.ports.filter((p) => p.poe_power > 0).length || ""}</td>
+      </tr>`).join("")}</tbody></table>
+      <p class="hint">${d.clients.length} clients known to the controller
+        (${d.clients.filter((c) => c.wired).length} wired).</p>`;
+  } catch (e) {
+    $("#uf-overview").textContent = "UniFi: " + e.message;
+  }
+}
+$("#uf-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/unifi/config", { body: {
+      url: $("#uf-url").value.trim(),
+      username: $("#uf-user").value.trim(),
+      password: $("#uf-pass").value,
+      site: $("#uf-site").value.trim() || "default",
+    }});
+    toast(r.ok ? `UniFi connected — ${r.devices} device(s) found` :
+                 "UniFi: " + (r.error || "login failed"), !r.ok);
+    if (r.ok) await loadUnifi();
+  })
+);

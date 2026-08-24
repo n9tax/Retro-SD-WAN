@@ -26,6 +26,7 @@ from router.generate import (generate_t1_commands, generate_dial_peer_commands,
                              DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
 from router import cdr as cdrmod
 from router import netmap as netmapmod
+from router import unifi as unifimod
 from router import switch as switchmod
 from router import phones as phonesmod
 from router import security as secmod
@@ -537,6 +538,60 @@ def api_interfaces():
     return jsonify({"interfaces": out, "controllers": t1s})
 
 
+def _unifi_client():
+    u = load_settings().get("unifi") or {}
+    if not (u.get("url") and u.get("username") and u.get("password")):
+        return None
+    c = unifimod.UnifiClient(u["url"], u["username"], u["password"],
+                             u.get("site", "default"))
+    c.login()
+    return c
+
+
+@app.route("/api/unifi/config", methods=["GET", "POST"])
+def api_unifi_config():
+    s = load_settings()
+    if request.method == "GET":
+        u = dict(s.get("unifi") or {})
+        u["password_set"] = bool(u.pop("password", None))
+        return jsonify(u)
+    body = request.json or {}
+    cfg = {"url": (body.get("url") or "").strip(),
+           "username": (body.get("username") or "").strip(),
+           "site": (body.get("site") or "default").strip()}
+    cfg["password"] = body.get("password") or \
+        (s.get("unifi") or {}).get("password", "")
+    s["unifi"] = cfg
+    save_settings(s)
+    # prove the credentials right away
+    try:
+        c = _unifi_client()
+        n = len(c.devices()) if c else 0
+        return jsonify({"ok": True, "devices": n})
+    except unifimod.UnifiError as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+@app.route("/api/unifi/overview")
+def api_unifi_overview():
+    c = _unifi_client()
+    if c is None:
+        return jsonify({"configured": False})
+    devices = unifimod.summarize_devices(c.devices())
+    clients = c.clients()
+    return jsonify({
+        "configured": True,
+        "devices": devices,
+        "clients": [{
+            "name": x.get("name") or x.get("hostname") or x.get("mac"),
+            "ip": x.get("ip"), "mac": x.get("mac"),
+            "wired": bool(x.get("is_wired")),
+            "network": x.get("network"),
+            "sw_port": x.get("sw_port"),
+        } for x in clients],
+    })
+
+
 @app.route("/api/netmap")
 def api_netmap():
     """Whole-network topology: every configured device interrogated for
@@ -592,7 +647,16 @@ def api_netmap():
         except Exception as e:
             entry["error"] = str(e)
         devs.append(entry)
-    return jsonify(netmapmod.build_map(devs))
+    graph = netmapmod.build_map(devs)
+    try:
+        c = _unifi_client()
+        if c:
+            netmapmod.merge_unifi(graph,
+                                  unifimod.summarize_devices(c.devices()),
+                                  c.networks())
+    except Exception as e:
+        graph["unifi_error"] = str(e)
+    return jsonify(graph)
 
 
 @app.route("/api/switch/port", methods=["POST"])

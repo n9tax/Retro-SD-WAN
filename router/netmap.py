@@ -184,3 +184,87 @@ def build_map(devs):
                 add_edge(d["id"], "", key, "", label="0.0.0.0/0")
 
     return {"nodes": list(nodes.values()), "edges": list(edges.values())}
+
+
+def merge_unifi(graph, udevs, unets):
+    """Fold UniFi controller inventory into a built map: devices become
+    nodes, uplinks become edges, and any 'default via X' cloud whose X
+    lives on UniFi turf gets replaced by the real gateway."""
+    nodes = {n["key"]: n for n in graph["nodes"]}
+    KIND = {"ugw": "router", "udm": "router", "uxg": "router",
+            "usw": "switch", "uap": "host"}
+
+    by_mac = {}
+    for d in udevs:
+        key = f"unifi:{d['mac']}"
+        by_mac[d["mac"]] = key
+        nodes[key] = {
+            "key": key, "kind": KIND.get(d.get("type"), "host"),
+            "label": d.get("name") or d.get("model") or d["mac"],
+            "managed": False, "online": d.get("state") == 1, "unifi": True,
+            "detail": [x for x in (d.get("ip"), d.get("model"),
+                                   d.get("version")) if x],
+        }
+
+    def add_edge(a, aif, b, bif, label=None):
+        e = {"a": a, "a_if": aif or "", "b": b, "b_if": bif or "",
+             "kind": "link", "labels": [label] if label else []}
+        for x in graph["edges"]:
+            if {(x["a"], x["a_if"]), (x["b"], x["b_if"])} == \
+               {(a, aif or ""), (b, bif or "")}:
+                return x
+        graph["edges"].append(e)
+        return e
+
+    gateway = next((d for d in udevs
+                    if d.get("type") in ("ugw", "udm", "uxg")), None)
+
+    # intra-UniFi uplinks
+    for d in udevs:
+        up = d.get("uplink_mac")
+        if up and up in by_mac:
+            add_edge(f"unifi:{d['mac']}", "",
+                     by_mac[up],
+                     f"port {d.get('uplink_port')}"
+                     if d.get("uplink_port") else "")
+
+    # the gateway's WAN is, by definition, a cloud
+    if gateway:
+        gkey = f"unifi:{gateway['mac']}"
+        nodes.setdefault("cloud:internet", {
+            "key": "cloud:internet", "kind": "cloud", "label": "Internet",
+            "managed": False, "online": True, "detail": []})
+        add_edge(gkey, "WAN", "cloud:internet", "")
+
+    # replace default-route clouds that point into UniFi territory
+    subnets = []
+    for n in unets or []:
+        try:
+            subnets.append(ipaddress.ip_network(n.get("ip_subnet"),
+                                                strict=False))
+        except (TypeError, ValueError):
+            pass
+    for key in [k for k in nodes if k.startswith("cloud:default:")]:
+        hop = key.rsplit(":", 1)[1]
+        target = None
+        for d in udevs:
+            if d.get("ip") == hop:
+                target = f"unifi:{d['mac']}"
+        if target is None and gateway:
+            try:
+                if any(ipaddress.ip_address(hop) in s for s in subnets):
+                    target = f"unifi:{gateway['mac']}"
+            except ValueError:
+                pass
+        if target:
+            for e in graph["edges"]:
+                for side in ("a", "b"):
+                    if e[side] == key:
+                        e[side] = target
+                        e[side + "_if"] = ""
+                        if f"via {hop}" not in e["labels"]:
+                            e["labels"].append(f"via {hop}")
+            del nodes[key]
+
+    graph["nodes"] = list(nodes.values())
+    return graph

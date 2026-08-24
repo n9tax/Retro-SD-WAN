@@ -748,6 +748,20 @@
       </div>
       <pre id="set-out" class="mono-block" hidden></pre>
     </div>
+    <div class="panel">
+      <h2>UniFi controller</h2>
+      <p class="hint">Point this at the UDM (use a <b>local</b> admin account, not a
+        Ubiquiti cloud login — create one under Admins if needed). UniFi gear then
+        appears on the Network Map and in the inventory below.</p>
+      <div class="form-row">
+        <label>URL <input id="uf-url" placeholder="https://10.1.2.1" style="width:13em"></label>
+        <label>Username <input id="uf-user" style="width:9em"></label>
+        <label>Password <input id="uf-pass" type="password" placeholder="(kept if blank)" style="width:9em"></label>
+        <label>Site <input id="uf-site" placeholder="default" style="width:6em"></label>
+        <button id="uf-save" class="accent small">Save &amp; test</button>
+      </div>
+      <div id="uf-overview" class="hint">not configured</div>
+    </div>
   </section>
 </main>
 
