@@ -878,9 +878,45 @@ $("#vp-bulk-preview").addEventListener("click", (e) => vpBulk(true, e.target));
 $("#vp-bulk-apply").addEventListener("click", (e) => vpBulk(false, e.target));
 
 // ---------- phones ----------
+// the real list comes from the server (phones.PHONE_MODELS) on load; this
+// keeps the editor usable if that call hasn't landed yet
+let phoneModels = { auto: "auto" };
+function fillModelSelect(models) {
+  phoneModels = models || phoneModels;
+  const sel = $("#ph-model");
+  if (sel.options.length === Object.keys(phoneModels).length) return;
+  sel.innerHTML = Object.entries(phoneModels).map(
+    ([k, v]) => `<option value="${k}">${v}</option>`).join("");
+}
+// what to preselect in the editor for a phone the switch just told us about.
+// CDP can't tell us which firmware a 79xx runs, so assume SCCP — that's the
+// path CME 7.1 supports natively and what ex-CUCM phones arrive running.
+function modelFromPlatform(platform) {
+  const p = (platform || "").toLowerCase();
+  if (/\b(88\d\d|78\d\d)\b/.test(p)) return "cisco88xx";
+  if (/\b79\d\d\b/.test(p)) return "cisco79xx-sccp";
+  if (p.includes("spa")) return "spa5xx";
+  if (p.includes("soundpoint") || p.includes("spip")) return "polycom-soundpoint";
+  if (p.includes("polycom") || p.includes("vvx")) return "polycom";
+  return "auto";
+}
+function typeFromPlatform(platform) {
+  const m = /\b(79\d\d)\b/.exec(platform || "");
+  return m ? m[1] : "";
+}
+// the SCCP type only means anything to CME, which only sees SCCP phones
+function syncTypeField() {
+  $("#ph-type-wrap").hidden = $("#ph-proto").value !== "sccp";
+}
+$("#ph-proto").addEventListener("change", syncTypeField);
+fillModelSelect();
 async function loadPhones() {
   loadDirectory().catch(() => {});
   const d = await api("/api/phones");
+  fillModelSelect(d.phone_models);
+  $("#ph-type-list").innerHTML = (d.sccp_types || []).map(
+    (t) => `<option value="${t}">`).join("");
+  $("#cme-opt150").checked = !!d.option_150;
   const g = d.global;
   $("#cme-status").innerHTML = g && g.mode === "cme"
     ? `Registrar <b>enabled</b> — mode ${g.mode}, source ${g.source_address || "?"}:${g.port || 5060},
@@ -889,7 +925,10 @@ async function loadPhones() {
     : `Registrar <b>not enabled</b> (mode: ${g ? g.mode || "unset" : "none"}) —
        hit "Enable / update registrar" once. Server IP will be ${d.server_ip}.`;
   $("#phone-table tbody").innerHTML = d.phones.map((p) => `<tr data-phnum="${p.number || ""}">
-    <td>${p.protocol} ${p.pool_id}</td><td>${p.vendor}</td><td>${p.mac || ""}</td>
+    <td>${p.protocol} ${p.pool_id}</td>
+    <td>${p.phone_type || (p.model && p.model !== "auto"
+                            ? (phoneModels[p.model] || p.model)
+                            : p.vendor)}</td><td>${p.mac || ""}</td>
     <td>${p.number || "?"}</td><td>${p.label || ""}</td>
     <td><button class="small" data-phedit='${JSON.stringify(p).replace(/'/g, "&#39;")}'>edit</button>
         <button class="small" data-phreboot="${p.mac || ""}" title="bounce PoE on its switch port">reboot</button>
@@ -904,7 +943,8 @@ async function loadPhones() {
   $$("#phone-table [data-phedit]").forEach((b) =>
     b.addEventListener("click", () => {
       const p = JSON.parse(b.dataset.phedit);
-      openPhoneEditor(p.mac, p.number, p.label, p.protocol);
+      openPhoneEditor(p.mac, p.number, p.label, p.protocol, p.model,
+                      p.phone_type);
     }));
   $$("#phone-table [data-phdel]").forEach((b) =>
     b.addEventListener("click", async () => {
@@ -951,7 +991,7 @@ $("#rsa-create").addEventListener("click", (e) =>
   })
 );
 
-function openPhoneEditor(mac, num, label, proto) {
+function openPhoneEditor(mac, num, label, proto, model, phoneType) {
   $("#phone-editor").hidden = false;
   $("#ph-mac").value = mac || "";
   $("#ph-num").value = num || "";
@@ -961,6 +1001,9 @@ function openPhoneEditor(mac, num, label, proto) {
   $("#ph-proto").value = proto ||
     (mac && mac.replace(/[^0-9a-fA-F]/g, "").toLowerCase().startsWith("0004f2")
       ? "sip" : "sccp");
+  $("#ph-model").value = model || "auto";
+  $("#ph-type").value = phoneType || "";
+  syncTypeField();
   $("#ph-mac").focus();
 }
 $("#phone-new").addEventListener("click", () => openPhoneEditor());
@@ -969,6 +1012,8 @@ $("#ph-apply").addEventListener("click", (e) =>
   busy(e.target, async () => {
     const r = await api("/api/phones/apply", { body: { phone: {
       protocol: $("#ph-proto").value,
+      model: $("#ph-model").value,
+      phone_type: $("#ph-type").value.trim(),
       mac: $("#ph-mac").value.trim(),
       number: $("#ph-num").value.trim(),
       label: $("#ph-label").value.trim() } } });
@@ -983,7 +1028,8 @@ $("#ph-apply").addEventListener("click", (e) =>
 );
 $("#cme-setup").addEventListener("click", (e) =>
   busy(e.target, async () => {
-    const r = await api("/api/phones/setup", { body: {} });
+    const r = await api("/api/phones/setup",
+                        { body: { option_150: $("#cme-opt150").checked } });
     $("#phone-out").hidden = false;
     $("#phone-out").textContent = r.commands.join("\n") + "\n\n" +
       (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
@@ -1032,10 +1078,20 @@ $("#phone-scan").addEventListener("click", (e) =>
       <td>${p.mac || "?"}</td>
       <td>${p.poe_power != null ? p.poe_power.toFixed(1) + "W" : ""}</td>
       <td>${p.provisioned ? "provisioned ✓" : "new"}</td>
-      <td>${p.mac ? `<button class="small accent" data-prov="${p.mac}">provision</button>` : ""}</td>
+      <td>${p.mac ? `<button class="small accent" data-prov="${p.mac}"
+        data-model="${modelFromPlatform(p.platform || p.poe_device)}"
+        data-type="${typeFromPlatform(p.platform || p.poe_device)}">provision</button>` : ""}</td>
     </tr>`).join("") || `<tr><td colspan="6">no phones detected via CDP</td></tr>`;
     $$("#detect-table [data-prov]").forEach((b) =>
-      b.addEventListener("click", () => openPhoneEditor(b.dataset.prov)));
+      b.addEventListener("click", () => {
+        // a recognised model implies its protocol (79xx -> SCCP, the rest
+        // SIP); when the platform string told us nothing, fall back to the
+        // MAC heuristic in openPhoneEditor
+        const model = b.dataset.model;
+        const proto = model === "auto" ? ""
+                    : model.endsWith("-sccp") ? "sccp" : "sip";
+        openPhoneEditor(b.dataset.prov, "", "", proto, model, b.dataset.type);
+      }));
   })
 );
 
