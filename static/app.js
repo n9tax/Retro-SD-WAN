@@ -1804,7 +1804,9 @@ function swRow(p, idx) {
     <td>${p.port}</td>
     <td>${p.status}${p.poe_oper === "on" ? " ⚡" : ""}</td>
     <td><input data-swf="description" data-idx="${idx}" value="${(p.name || "").replace(/"/g, "&quot;")}" style="width:11em"></td>
-    <td><input data-swf="vlan" data-idx="${idx}" value="${isAccess ? p.vlan : p.vlan}" style="width:5em" ${isAccess ? "" : "title='trunk/routed port — entering a number converts it to access mode'"}></td>
+    <td><input data-swf="vlan" data-idx="${idx}" value="${p.vlan}" style="width:5em"
+      title="${isAccess ? "access vlan number — or 'trunk'/'all' to convert to a trunk carrying every VLAN"
+                        : "trunk/routed port — a number converts it to access mode; 'all' makes the trunk carry every VLAN"}"></td>
     <td>${poeSel}</td>
     <td>${p.poe_power !== undefined ? p.poe_power.toFixed(1) + "W" : ""}</td>
     <td>${p.poe_device && p.poe_device !== "n/a" ? p.poe_device : ""}</td>
@@ -1853,8 +1855,19 @@ async function applySwitchPort(idx, btn) {
   const set = {};
   const desc = get("description").value.trim();
   if (desc !== (p.name || "")) set.description = desc;
-  const vlan = get("vlan").value.trim();
-  if (vlan && vlan !== String(p.vlan) && /^\d+$/.test(vlan)) set.vlan = Number(vlan);
+  const vlan = get("vlan").value.trim().toLowerCase();
+  if (vlan && vlan !== String(p.vlan)) {
+    if (/^\d+$/.test(vlan)) {
+      set.vlan = Number(vlan);
+    } else if (vlan === "trunk" || vlan === "all") {
+      if (p.vlan !== "trunk" &&
+          !confirm(`Convert ${p.port} to a TRUNK carrying all VLANs?`)) return;
+      set.mode = "trunk";
+      set.allowed_vlans = "all";
+    } else {
+      return toast(`vlan must be a number — or type 'trunk' or 'all' to make ${p.port} a trunk carrying every VLAN`, true);
+    }
+  }
   const poeEl = get("poe");
   if (poeEl && poeEl.value && poeEl.value !== p.poe_admin) set.poe = poeEl.value;
   const enabled = get("enabled").checked;

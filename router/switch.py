@@ -143,7 +143,12 @@ def generate_port_commands(port, changes):
             if not VLAN_LIST_RE.match(av):
                 raise ValidationError(
                     "allowed vlans must be like 1,10,2000-2010 or 'all'")
-            cmds.append(f" switchport trunk allowed vlan {av}")
+            if av == "all":
+                # back to the default (all VLANs) — works on every IOS,
+                # unlike the 'all' keyword
+                cmds.append(" no switchport trunk allowed vlan")
+            else:
+                cmds.append(f" switchport trunk allowed vlan {av}")
     elif mode == "access" or changes.get("vlan") not in (None, "", "trunk", "routed"):
         cmds.append(" switchport mode access")
         if changes.get("vlan") not in (None, "", "trunk", "routed"):
