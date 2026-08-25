@@ -1351,14 +1351,17 @@ def api_phones_screenart():
         return api_error("no image uploaded", 400)
     target = "vvx-bg.jpg" if kind == "bg" else "vvx-ssaver.jpg"
     pad = "#101418" if kind == "bg" else "black"
+    # wallpaper covers the whole 480x272 panel; the idle-browser screensaver
+    # only gets the window between the status bar and the softkey bar
+    size = "480x272" if kind == "bg" else "480x185"
     tmp = os.path.join(MEDIA_DIR, ".upload.tmp")
     f.save(tmp)
     warn = None
     magick = _sh.which("magick") or _sh.which("convert")
     if magick:
         r = subprocess.run(
-            [magick, tmp, "-resize", "480x272", "-background", pad,
-             "-gravity", "center", "-extent", "480x272", "-quality", "92",
+            [magick, tmp, "-resize", size, "-background", pad,
+             "-gravity", "center", "-extent", size, "-quality", "92",
              os.path.join(MEDIA_DIR, target)],
             capture_output=True, text=True, timeout=60)
         os.unlink(tmp)
@@ -1380,9 +1383,10 @@ def api_prov_ssaver():
     """Full-screen page the VVX's idle-browser screensaver renders — the
     microbrowser is limited, so keep it to one absolute-URL image."""
     return Response(
-        f'<html><body bgcolor="#000000"><p align="center">'
+        f'<html><body bgcolor="#000000" topmargin="0" leftmargin="0"'
+        f' marginwidth="0" marginheight="0">'
         f'<img src="http://{_app_url()}/api/media/vvx-ssaver.jpg"/>'
-        f"</p></body></html>", mimetype="text/html")
+        f"</body></html>", mimetype="text/html")
 
 
 @app.route("/api/prov/spadir.xml")
