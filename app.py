@@ -1328,6 +1328,53 @@ def api_phones_xmlurls():
                     "results": results, "errors": errors})
 
 
+@app.route("/api/phones/screenart", methods=["GET", "POST"])
+def api_phones_screenart():
+    """VVX wallpaper / screensaver images, uploaded from the browser and
+    fitted to the phone's 480x272 (letterboxed via ImageMagick when it's
+    installed; stored as-is with a warning when it isn't)."""
+    import shutil as _sh
+    s = load_settings()
+    ph = s["phones"]
+    if request.method == "GET":
+        return jsonify({
+            "vvx_background": ph.get("vvx_background", ""),
+            "vvx_screensaver_min": ph.get("vvx_screensaver_min", 0),
+            "has_ssaver": os.path.exists(
+                os.path.join(MEDIA_DIR, "vvx-ssaver.jpg")),
+        })
+    kind = request.form.get("kind")
+    if kind not in ("bg", "ssaver"):
+        return api_error("kind must be bg or ssaver", 400)
+    f = request.files.get("image")
+    if f is None or not f.filename:
+        return api_error("no image uploaded", 400)
+    target = "vvx-bg.jpg" if kind == "bg" else "vvx-ssaver.jpg"
+    pad = "#101418" if kind == "bg" else "black"
+    tmp = os.path.join(MEDIA_DIR, ".upload.tmp")
+    f.save(tmp)
+    warn = None
+    magick = _sh.which("magick") or _sh.which("convert")
+    if magick:
+        r = subprocess.run(
+            [magick, tmp, "-resize", "480x272", "-background", pad,
+             "-gravity", "center", "-extent", "480x272", "-quality", "92",
+             os.path.join(MEDIA_DIR, target)],
+            capture_output=True, text=True, timeout=60)
+        os.unlink(tmp)
+        if r.returncode != 0:
+            return api_error(f"image conversion failed: {r.stderr[:200]}", 400)
+    else:
+        os.replace(tmp, os.path.join(MEDIA_DIR, target))
+        warn = ("ImageMagick not installed — stored unresized; the phone "
+                "wants 480x272 JPEG")
+    if kind == "bg":
+        ph["vvx_background"] = target
+        save_settings(s)
+    return jsonify({"ok": True, "file": target, "warning": warn,
+                    "next": "Push provisioning files, then reboot the VVX"})
+
+
 @app.route("/api/prov/ssaver.xhtml")
 def api_prov_ssaver():
     """Full-screen page the VVX's idle-browser screensaver renders — the

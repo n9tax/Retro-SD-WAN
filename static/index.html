@@ -549,6 +549,19 @@
           style="width:9em" title="SPA status bar next to the clock — keep it short"></label>
         <button id="xml-idle-save" class="small">Save screen text</button>
       </div>
+      <div class="form-row">
+        <label>VVX wallpaper <input id="scr-bg-file" type="file" accept="image/*"></label>
+        <button id="scr-bg-up" class="small">Upload</button>
+        <label>VVX screensaver image <input id="scr-ss-file" type="file" accept="image/*"></label>
+        <button id="scr-ss-up" class="small">Upload</button>
+        <label>screensaver after <input id="scr-ss-min" type="number" min="0" max="120"
+          style="width:4em" title="minutes idle before the screensaver; 0 = off"> min</label>
+        <button id="scr-ss-save" class="small">Save</button>
+      </div>
+      <p class="hint">Images are letterboxed to the VVX's 480&times;272 automatically.
+        After any screen change: <b>Push provisioning files</b>, then reboot the VVX
+        (PoE toggle on its port). The idle text doubles as the SPA's boot logo;
+        the screensaver is the one VVX surface without the dimming gradient.</p>
       <table id="xml-table">
         <thead><tr><th>Phone button</th><th>App</th><th>URL</th></tr></thead>
         <tbody></tbody>

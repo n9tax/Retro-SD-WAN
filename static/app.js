@@ -1057,6 +1057,7 @@ const XML_BUTTONS = { services: "Services", directories: "Directories",
                       messages: "Messages", information: "Information",
                       idle: "Idle screen" };
 async function loadXmlApps() {
+  loadScreenArt().catch(() => {});
   const d = await api("/api/phones/xmlurls");
   $("#xml-idle-secs").value = d.idle_seconds || "";
   $("#xml-idle-text").value = d.idle_text || "";
@@ -1090,6 +1091,33 @@ function xmlUrlsPost(body, done) {
 $("#xml-apply").addEventListener("click", xmlUrlsPost({}, "service URLs applied"));
 $("#xml-remove").addEventListener("click",
   xmlUrlsPost({ remove: true }, "service URLs removed"));
+async function loadScreenArt() {
+  const d = await api("/api/phones/screenart");
+  $("#scr-ss-min").value = d.vvx_screensaver_min || 0;
+}
+async function uploadArt(kind, input, btn) {
+  const f = input.files[0];
+  if (!f) return toast("choose an image first", true);
+  await busy(btn, async () => {
+    const fd = new FormData();
+    fd.append("kind", kind);
+    fd.append("image", f);
+    const r = await fetch("/api/phones/screenart", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok || d.error) return toast(d.error || "upload failed", true);
+    toast((d.warning ? d.warning + " — " : "") + (d.next || "uploaded"));
+    input.value = "";
+  });
+}
+$("#scr-bg-up").addEventListener("click", (e) => uploadArt("bg", $("#scr-bg-file"), e.target));
+$("#scr-ss-up").addEventListener("click", (e) => uploadArt("ssaver", $("#scr-ss-file"), e.target));
+$("#scr-ss-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/settings", { body: { phones: {
+      vvx_screensaver_min: parseInt($("#scr-ss-min").value || "0", 10) || 0 } } });
+    toast("screensaver timing saved — Push provisioning files + reboot the VVX");
+  })
+);
 $("#xml-idle-save").addEventListener("click", (e) =>
   busy(e.target, async () => {
     await api("/api/settings", { body: { phones: {
