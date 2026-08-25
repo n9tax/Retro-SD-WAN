@@ -2333,6 +2333,7 @@ const TAB_LOADERS = {
   ufclients: loadUnifiClientsTab,
   ufnets: loadUnifiNets,
   uffw: loadUnifiNets,
+  capture: loadCapture,
   ivr: loadIvr,
   switch: loadSwitch,
   security: loadSecurity,
@@ -2350,6 +2351,74 @@ const TAB_LOADERS = {
   setInterval(() => loadState().catch(() => {}), 30000);
   extTimer = setInterval(extTick, 3000);
 })();
+
+// ---------- packet capture ----------
+let CAP_CURSOR = 0, CAP_TIMER = null, CAP_LINES = [];
+async function loadCapture() {
+  const d = await api("/api/capture/status");
+  const e = d.engine;
+  $("#cap-engine").innerHTML = e.ok
+    ? `<span style="color:#19e05e">tcpdump ready</span>`
+    : `<span style="color:#ff3b30">unavailable</span> — ${e.reason || "?"}`;
+  $("#cap-iface").innerHTML = d.interfaces.map((i) =>
+    `<option value="${i.name}">${i.name} — ${i.state}${i.virtual ? " (virtual)" : ""}</option>`).join("");
+  $("#cap-start").disabled = !e.ok;
+  reflectCapture(d);
+  if (d.running && !CAP_TIMER) startCapPoll();
+}
+function reflectCapture(d) {
+  const running = d.running;
+  $("#cap-stop").disabled = !running;
+  $("#cap-start").disabled = running || !($("#cap-engine").textContent.includes("ready"));
+  const m = d.meta || {};
+  $("#cap-status").textContent = running
+    ? `capturing on ${m.iface}${m.filter ? " [" + m.filter + "]" : ""} — ${m.mode} mode`
+    + (d.pcap_size != null ? ` — ${(d.pcap_size / 1024).toFixed(1)} KB` : "")
+    : (m.iface ? "stopped." : "");
+  $("#cap-dl").hidden = !(m.mode === "pcap" && d.pcap_size);
+}
+function appendCapLines(lines) {
+  if (!lines.length) return;
+  CAP_LINES.push(...lines.map((x) => x.t));
+  if (CAP_LINES.length > 4000) CAP_LINES = CAP_LINES.slice(-4000);
+  const out = $("#cap-out");
+  const atBottom = out.scrollTop + out.clientHeight >= out.scrollHeight - 30;
+  out.textContent = CAP_LINES.join("\n");
+  if (atBottom) out.scrollTop = out.scrollHeight;
+}
+function startCapPoll() {
+  clearInterval(CAP_TIMER);
+  CAP_TIMER = setInterval(async () => {
+    if (!$("#tab-capture").classList.contains("active")) return;
+    const d = await api("/api/capture/packets?cursor=" + CAP_CURSOR);
+    CAP_CURSOR = d.cursor;
+    appendCapLines(d.lines);
+    reflectCapture(d);
+    if (!d.running) { clearInterval(CAP_TIMER); CAP_TIMER = null; }
+  }, 1000);
+}
+$("#cap-start").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    CAP_LINES = []; CAP_CURSOR = 0; $("#cap-out").textContent = "";
+    const r = await api("/api/capture/start", { body: {
+      iface: $("#cap-iface").value,
+      filter: $("#cap-filter").value.trim(),
+      mode: $("#cap-mode").value,
+      seconds: Number($("#cap-secs").value) || 0,
+    }});
+    if (!r.ok) return toast("capture: " + r.error, true);
+    toast("capture started");
+    startCapPoll();
+    loadCapture().catch(() => {});
+  })
+);
+$("#cap-stop").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/capture/stop", { body: {} });
+    clearInterval(CAP_TIMER); CAP_TIMER = null;
+    loadCapture().catch(() => {});
+  })
+);
 
 // ---------- network map ----------
 let NM = null;
@@ -2685,6 +2754,11 @@ function openUnifiPort(key) {
   $("#upe-dup").value = p.full_duplex === false ? "half" : "full";
   $("#upe-dup").disabled = p.autoneg;
   $("#upe-iso").checked = !!p.isolation;
+  // mirror dropdown: this port can echo any OTHER port on the same device
+  $("#upe-mirror").innerHTML = `<option value="0">— off —</option>` +
+    dev.ports.filter((x) => x.idx !== p.idx)
+      .map((x) => `<option value="${x.idx}" ${x.idx === p.mirror_from ? "selected" : ""}>port ${x.idx}${x.name && x.name !== "Port " + x.idx ? " (" + x.name + ")" : ""}</option>`).join("");
+  $("#upe-mirror").value = p.mirror_from || "0";
   // what's plugged in: another UniFi device (by its uplink), or a client
   const child = UF.devices.find((d) =>
     d.uplink_mac === mac && String(d.uplink_port) === idx);
@@ -2717,6 +2791,7 @@ $("#upe-apply").addEventListener("click", (e) =>
     };
     const net = $("#upe-net").value;
     if (net) set.native_id = net;
+    set.mirror_from = Number($("#upe-mirror").value) || 0;
     if (!$("#upe-poe").disabled && $("#upe-poe").value) set.poe_mode = $("#upe-poe").value;
     const sp = $("#upe-speed").value;
     if (sp === "auto") set.autoneg = true;

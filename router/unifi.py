@@ -159,7 +159,7 @@ class UnifiClient:
 
     def set_port(self, mac, port_idx, name=None, poe_mode=None,
                  forward=None, native_id=None, autoneg=None, speed=None,
-                 full_duplex=None, isolation=None):
+                 full_duplex=None, isolation=None, mirror_from=None):
         """Apply a port override (merged with existing overrides). Modern
         UniFi does per-port config through override fields, not the old
         All/Disabled profiles:
@@ -181,6 +181,15 @@ class UnifiClient:
             overrides.append(ov)
         if name is not None:
             ov["name"] = name
+        if mirror_from is not None:
+            # this port becomes a SPAN destination echoing mirror_from.
+            # mirror_from=0/"" turns it back into a normal switch port.
+            if mirror_from:
+                ov["op_mode"] = "mirror"
+                ov["mirror_port_idx"] = int(mirror_from)
+            else:
+                ov["op_mode"] = "switch"
+                ov.pop("mirror_port_idx", None)
         if poe_mode is not None:
             if poe_mode not in ("auto", "off", "pasv24", "passthrough"):
                 raise UnifiError("poe_mode must be auto/off/pasv24/passthrough")
@@ -249,6 +258,10 @@ def summarize_devices(devices):
                 "native_id": (ovmap.get(p.get("port_idx")) or {}).get(
                     "native_networkconf_id",
                     p.get("native_networkconf_id") or ""),
+                "op_mode": (ovmap.get(p.get("port_idx")) or {}).get(
+                    "op_mode", p.get("op_mode") or "switch"),
+                "mirror_from": (ovmap.get(p.get("port_idx")) or {}).get(
+                    "mirror_port_idx"),
             } for p in d.get("port_table") or []],
         })
     # hierarchical order: gateway, then switches by hops from it

@@ -37,6 +37,7 @@
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
   <button data-tab="ufnets" data-roles="unifi">Networks &amp; WiFi</button>
   <button data-tab="uffw" data-roles="unifi">Firewall</button>
+  <button data-tab="capture" data-roles="unifi">Capture</button>
   <button data-tab="security" data-roles="router,switch">Security</button>
   <button data-tab="switch" data-roles="switch">Switch Ports</button>
   <button data-tab="billing" data-roles="router">Billing</button>
@@ -701,6 +702,8 @@
             <option value="full">full</option><option value="half">half</option></select></label>
           <label class="checkbox"><input id="upe-iso" type="checkbox"
             title="isolated ports can only talk to the uplink, not each other"> isolate</label>
+          <label>Mirror from <select id="upe-mirror"
+            title="make THIS port a SPAN destination echoing another port's traffic — plug the capture PC in here"></select></label>
         </div>
         <div class="btn-row">
           <button id="upe-apply" class="accent small">Apply</button>
@@ -709,6 +712,29 @@
         </div>
       </div>
       <div id="unifi-devs"></div>
+    </div>
+  </section>
+
+  <section id="tab-capture" class="tab">
+    <div class="panel">
+      <h2>Packet capture <span id="cap-engine" class="hint" style="margin-left:8px"></span></h2>
+      <p class="hint">Mirror a switch port to the port this PC is on (in the port editor:
+        set the PC's port to <b>Mirror from</b> the port you want to watch), then tap the
+        NIC here. Live mode shows packet summaries; pcap mode writes a file to open in
+        Wireshark. One capture at a time.</p>
+      <div class="form-row">
+        <label>Interface <select id="cap-iface"></select></label>
+        <label>Filter (BPF) <input id="cap-filter" placeholder="e.g. host 10.1.2.5 and port 5060" style="width:22em"></label>
+        <label>Mode <select id="cap-mode">
+          <option value="live">live summaries</option>
+          <option value="pcap">pcap file</option></select></label>
+        <label>Stop after <input id="cap-secs" type="number" min="0" max="3600" value="0" style="width:5em"> s</label>
+        <button id="cap-start" class="accent small">Start</button>
+        <button id="cap-stop" class="small" disabled>Stop</button>
+        <a id="cap-dl" class="btn small" href="/api/capture/download" hidden>Download pcap</a>
+      </div>
+      <div id="cap-status" class="hint"></div>
+      <pre id="cap-out" class="mono-block" style="max-height:460px;overflow:auto">idle</pre>
     </div>
   </section>
 

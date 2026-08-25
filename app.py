@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-from flask import Flask, jsonify, request, send_from_directory, Response
+from flask import Flask, jsonify, request, send_file, send_from_directory, Response
 
 from router.session import RouterSession, RouterError
 from router.parser import parse_running_config
@@ -35,6 +35,7 @@ from router import security as secmod
 from router import dialplan as dialplanmod
 from router import ivr as ivrmod
 from router import pathtrace as pathmod
+from router import capture as capmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -121,6 +122,7 @@ def save_settings(s):
 
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="")
 store = cdrmod.CdrStore(os.path.join(DATA_DIR, "cdr.sqlite"))
+_capture = capmod.Capture(DATA_DIR)
 
 
 class DeviceHub:
@@ -747,6 +749,50 @@ def api_unifi_cmd():
         return jsonify({"ok": False, "error": str(e)})
 
 
+@app.route("/api/capture/status")
+def api_capture_status():
+    st = capmod.status()
+    return jsonify({
+        "engine": st,
+        "interfaces": capmod.list_interfaces(),
+        **_capture.snapshot(int(request.values.get("cursor", 0))),
+    })
+
+
+@app.route("/api/capture/start", methods=["POST"])
+def api_capture_start():
+    body = request.json or {}
+    try:
+        meta = _capture.start(
+            body.get("iface", ""), flt=body.get("filter", ""),
+            mode=body.get("mode", "live"),
+            seconds=int(body.get("seconds") or 0),
+            count=int(body.get("count") or 0))
+        return jsonify({"ok": True, "meta": meta})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
+@app.route("/api/capture/stop", methods=["POST"])
+def api_capture_stop():
+    return jsonify({"ok": True, "meta": _capture.stop()})
+
+
+@app.route("/api/capture/packets")
+def api_capture_packets():
+    return jsonify(_capture.snapshot(int(request.values.get("cursor", 0))))
+
+
+@app.route("/api/capture/download")
+def api_capture_download():
+    snap = _capture.snapshot()
+    pcap = (snap.get("meta") or {}).get("pcap")
+    if not pcap or not os.path.exists(pcap):
+        return api_error("no pcap captured yet — run a capture in pcap mode", 404)
+    return send_file(pcap, mimetype="application/vnd.tcpdump.pcap",
+                     as_attachment=True, download_name="mirror-capture.pcap")
+
+
 @app.route("/api/unifi/port", methods=["POST"])
 def api_unifi_port():
     """Port override on a UniFi device: name, PoE mode, enable/disable."""
@@ -764,7 +810,8 @@ def api_unifi_port():
                    autoneg=st.get("autoneg"),
                    speed=st.get("speed"),
                    full_duplex=st.get("full_duplex"),
-                   isolation=st.get("isolation"))
+                   isolation=st.get("isolation"),
+                   mirror_from=st.get("mirror_from"))
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
