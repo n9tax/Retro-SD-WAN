@@ -1351,9 +1351,10 @@ def api_phones_screenart():
         return api_error("no image uploaded", 400)
     target = "vvx-bg.jpg" if kind == "bg" else "vvx-ssaver.jpg"
     pad = "#101418" if kind == "bg" else "black"
-    # wallpaper covers the whole 480x272 panel; the idle-browser screensaver
-    # only gets the window between the status bar and the softkey bar
-    size = "480x272" if kind == "bg" else "480x185"
+    # both surfaces are the full 480x272 panel now: wallpaper behind the
+    # Lines view, and picture-frame screensaver images destined for the
+    # USB stick (the phone slideshow is genuinely full-screen)
+    size = "480x272"
     tmp = os.path.join(MEDIA_DIR, ".upload.tmp")
     f.save(tmp)
     warn = None
@@ -1374,19 +1375,10 @@ def api_phones_screenart():
     if kind == "bg":
         ph["vvx_background"] = target
         save_settings(s)
+    nxt = ("Push provisioning files, then reboot the VVX" if kind == "bg"
+           else "copy media/vvx-ssaver.jpg onto the USB stick in the VVX")
     return jsonify({"ok": True, "file": target, "warning": warn,
-                    "next": "Push provisioning files, then reboot the VVX"})
-
-
-@app.route("/api/prov/ssaver.xhtml")
-def api_prov_ssaver():
-    """Full-screen page the VVX's idle-browser screensaver renders — the
-    microbrowser is limited, so keep it to one absolute-URL image."""
-    return Response(
-        f'<html><body bgcolor="#000000" topmargin="0" leftmargin="0"'
-        f' marginwidth="0" marginheight="0">'
-        f'<img src="http://{_app_url()}/api/media/vvx-ssaver.jpg"/>'
-        f"</body></html>", mimetype="text/html")
+                    "next": nxt})
 
 
 @app.route("/api/prov/spadir.xml")

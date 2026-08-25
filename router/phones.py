@@ -361,8 +361,7 @@ def polycom_digitmap(ext_lengths, access_digit=None):
 
 
 def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
-                digitmap=None, bg_image=None, screensaver_url=None,
-                screensaver_min=0):
+                digitmap=None, bg_image=None, screensaver_min=0):
     """<mac>-reg.cfg — minimal registration parameters for a Polycom.
     The line-key label shows the NUMBER; the friendly name rides displayName.
 
@@ -381,19 +380,15 @@ def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
         # background bitmap slot 1.
         dial += (f'\n  <bg bg.color.selection="2,1"'
                  f' bg.color.bm.1.name="{_x(bg_image)}"/>')
-    if screensaver_url and screensaver_min:
-        # VVX-only, UCS 5.x params. FIELD-TESTED CAVEAT: mb.idleDisplay
-        # REPLACES the resting Lines view persistently (it is the "idle
-        # display", not a dismissable screensaver — buttons don't bring the
-        # Lines screen back), and its content only refetches every
-        # `refresh` seconds. The true picture-frame screensaver needs USB
-        # media. Enable this only if the browser page IS the desired
-        # permanent idle face of the phone.
-        dial += (f'\n  <ss mb.idleDisplay.home="{_x(screensaver_url)}"'
-                 f' mb.idleDisplay.refresh="3600"'
-                 f' up.screenSaver.enabled="1"'
+    if screensaver_min:
+        # VVX-only picture-frame screensaver: full screen, dismisses on any
+        # key — the real thing. REQUIRES a USB stick in the phone's side
+        # port with JPEGs at its root; without one the setting is inert.
+        # (Do NOT reach for mb.idleDisplay here: field-tested, it replaces
+        # the Lines view persistently and is not dismissable.)
+        dial += (f'\n  <ss up.screenSaver.enabled="1"'
                  f' up.screenSaver.waitTime="{int(screensaver_min)}"'
-                 f' up.screenSaver.type="2"/>')
+                 f' up.pictureFrame.timePerImage="6"/>')
     return f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <polycomConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <reg
@@ -973,10 +968,7 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                 number, label, server_ip, gmt_offset_sec,
                 digitmap=polycom_digitmap(ext_lengths, access_digit),
                 bg_image=vvx_bg if is_vvx else None,
-                screensaver_url=(f"http://{app_url}/api/prov/ssaver.xhtml"
-                                 if is_vvx and app_url and vvx_ss_min
-                                 else None),
-                screensaver_min=vvx_ss_min)
+                screensaver_min=vvx_ss_min if is_vvx else 0)
             continue
         if model == "cisco79xx-sccp":
             continue        # CME's create-cnf-files owns this phone's config
