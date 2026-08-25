@@ -630,6 +630,7 @@ def api_unifi_overview():
             "sw_port": x.get("sw_port"),
             "essid": x.get("essid"),
             "blocked": bool(x.get("blocked")),
+            "oui": x.get("oui") or "",   # controller's own MAC registry
         } for x in clients],
     })
 

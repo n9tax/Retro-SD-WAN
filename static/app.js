@@ -2563,24 +2563,48 @@ async function loadUnifiClientsTab() {
   renderUnifiClients();
 }
 
+let UFC_SORT = { key: "name", dir: 1 };
+function ipKey(ip) {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip || "");
+  return m ? m.slice(1).reduce((a, x) => a * 256 + Number(x), 0) : Infinity;
+}
 function renderUnifiClients() {
   if (!UF) return;
   const f = ($("#ufc-filter").value || "").toLowerCase();
   const devname = {};
   UF.devices.forEach((d) => (devname[d.mac] = d.name));
+  const where = (c) => c.wired
+    ? (devname[c.sw_mac] || "") + (c.sw_port ? " p" + c.sw_port : "")
+    : (c.essid || "wifi");
+  const keyed = {
+    name: (c) => (c.name || "￿").toLowerCase(),   // unnamed sink to bottom
+    ip: (c) => ipKey(c.ip),
+    mac: (c) => (c.oui || "￿") + c.mac,           // manufacturer groups together
+    network: (c) => (c.network || "￿").toLowerCase(),
+    where: (c) => where(c).toLowerCase() || "￿",
+  }[UFC_SORT.key] || ((c) => c.name || "");
   const rows = UF.clients
     .filter((c) => !f || JSON.stringify(c).toLowerCase().includes(f))
+    .sort((a, b) => {
+      const x = keyed(a), y = keyed(b);
+      return (x < y ? -1 : x > y ? 1 : 0) * UFC_SORT.dir;
+    })
     .slice(0, 200)
     .map((c) => `<tr${c.blocked ? ' style="color:#ff3b30"' : ""}>
       <td>${c.name || ""}${c.blocked ? " (BLOCKED)" : ""}</td>
-      <td>${c.ip || ""}</td><td class="mono">${c.mac}</td>
+      <td>${c.ip || ""}</td>
+      <td class="mono">${c.mac}${c.oui ? ` <span class="hint" style="margin:0">(${c.oui.slice(0, 24)})</span>` : ""}</td>
       <td>${c.network || ""}</td>
-      <td>${c.wired ? (devname[c.sw_mac] || "") + (c.sw_port ? " p" + c.sw_port : "")
-                    : (c.essid || "wifi")}</td>
+      <td>${where(c)}</td>
       <td><button class="small ${c.blocked ? "accent" : "danger"}"
         data-ufblock="${c.mac}" data-ufbname="${(c.name || c.mac)}"
         data-blocked="${c.blocked ? 1 : ""}">${c.blocked ? "unblock" : "block"}</button></td>
     </tr>`).join("");
+  $$("#ufc-table th[data-sort]").forEach((th) => {
+    th.textContent = th.textContent.replace(/ [▲▼]$/, "");
+    if (th.dataset.sort === UFC_SORT.key)
+      th.textContent += UFC_SORT.dir > 0 ? " ▲" : " ▼";
+  });
   $("#ufc-table tbody").innerHTML = rows || `<tr><td colspan="6">no clients</td></tr>`;
   $$("#ufc-table [data-ufblock]").forEach((b) =>
     b.addEventListener("click", () => busy(b, async () => {
@@ -2593,6 +2617,12 @@ function renderUnifiClients() {
     })));
 }
 $("#ufc-filter").addEventListener("input", renderUnifiClients);
+$$("#ufc-table th[data-sort]").forEach((th) =>
+  th.addEventListener("click", () => {
+    UFC_SORT = { key: th.dataset.sort,
+                 dir: UFC_SORT.key === th.dataset.sort ? -UFC_SORT.dir : 1 };
+    renderUnifiClients();
+  }));
 
 async function loadUnifiNets() {
   const d = await api("/api/unifi/networks");
