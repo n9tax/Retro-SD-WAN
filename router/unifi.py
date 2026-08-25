@@ -251,4 +251,19 @@ def summarize_devices(devices):
                     p.get("native_networkconf_id") or ""),
             } for p in d.get("port_table") or []],
         })
+    # hierarchical order: gateway, then switches by hops from it
+    # (aggregation before edge), then APs — not the API's arbitrary order
+    by_mac = {d["mac"]: d for d in out}
+
+    def depth(d, seen=frozenset()):
+        if d.get("type") in ("udm", "ugw", "uxg"):
+            return 0
+        up = d.get("uplink_mac")
+        if not up or up not in by_mac or d["mac"] in seen:
+            return 98          # unknown/offline uplink sinks to the bottom
+        return min(98, depth(by_mac[up], seen | {d["mac"]}) + 1)
+
+    rank = {"udm": 0, "ugw": 0, "uxg": 0, "usw": 1, "uap": 2}
+    out.sort(key=lambda d: (rank.get(d.get("type"), 3), depth(d),
+                            (d.get("name") or "").lower()))
     return out
