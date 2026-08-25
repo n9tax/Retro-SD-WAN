@@ -76,6 +76,7 @@ DEFAULT_SETTINGS = {
         "idle_seconds": 0,
         "idle_text": "",
         "top_text": "",      # SPA top status bar (Station_Display_Name)
+        "vvx_background": "",  # media/<file> served to VVX as wallpaper
     },
 }
 
@@ -1181,7 +1182,8 @@ def _prov_files(parsed, app_url=None):
         firmware_load=ph.get("firmware_load", ""),
         idle_seconds=_idle_seconds(s),
         idle_text=(ph.get("idle_text") or "").strip() or None,
-        top_text=(ph.get("top_text") or "").strip() or None)
+        top_text=(ph.get("top_text") or "").strip() or None,
+        vvx_bg=(ph.get("vvx_background") or "").strip() or None)
 
 
 # ---------------- XML phone services (router/xmlapps.py) ----------------
@@ -1373,6 +1375,18 @@ def api_phones_pushfiles():
             errors.append({"file": fname, "output": out.strip()[-300:]})
         else:
             pushed.append(fname)
+    # the VVX wallpaper rides along: a binary from media/, served over
+    # /api/media/, landing on flash root under its own name
+    bg = (load_settings().get("phones", {}).get("vvx_background") or "").strip()
+    if bg and os.path.exists(os.path.join(MEDIA_DIR, bg)):
+        out = sess.run(
+            f"copy http://{app_ip}:{port}/api/media/{bg} flash:{bg}\n\n",
+            timeout=120)
+        if re.search(r"[Ee]rror|% ", out) and "bytes copied" not in out:
+            errors.append({"file": bg, "output": out.strip()[-300:]})
+        else:
+            pushed.append(bg)
+            files[bg] = True   # so tftp_serve_commands lists it too
     cmds = phonesmod.tftp_serve_commands(files, parsed["tftp_server_files"])
     if cmds:
         sess.apply_config(cmds)

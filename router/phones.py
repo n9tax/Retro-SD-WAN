@@ -361,7 +361,7 @@ def polycom_digitmap(ext_lengths, access_digit=None):
 
 
 def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
-                digitmap=None):
+                digitmap=None, bg_image=None):
     """<mac>-reg.cfg — minimal registration parameters for a Polycom.
     The line-key label shows the NUMBER; the friendly name rides displayName.
 
@@ -373,6 +373,13 @@ def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
     dial = ""
     if digitmap:
         dial = f'\n  <dialplan dialplan.digitmap="{_x(digitmap)}"/>'
+    if bg_image:
+        # VVX-only (the caller must not pass this for a SoundPoint): the
+        # phone fetches the image from its provisioning server, so the file
+        # has to be on router flash with a tftp-server line. "2,1" selects
+        # background bitmap slot 1.
+        dial += (f'\n  <bg bg.color.selection="2,1"'
+                 f' bg.color.bm.1.name="{_x(bg_image)}"/>')
     return f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <polycomConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <reg
@@ -892,7 +899,7 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                        directory_entries=None, app_url=None, models=None,
                        access_digit=None, sip_transport="udp",
                        firmware_load=None, idle_seconds=0, idle_text=None,
-                       top_text=None):
+                       top_text=None, vvx_bg=None):
     """All bootstrap files for currently provisioned pools.
     Returns {filename: content}.
 
@@ -945,10 +952,12 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
         model = model_for(mac)
         if model in POLYCOM_MODELS:
             # one file shape for both: a SoundPoint IP 550 on UC Software
-            # 4.0.x and a VVX600 on 5.x+ take the same parameters
+            # 4.0.x and a VVX600 on 5.x+ take the same parameters — except
+            # the color background, which only a VVX gets
             files[f"{flat}-reg.cfg"] = polycom_reg(
                 number, label, server_ip, gmt_offset_sec,
-                digitmap=polycom_digitmap(ext_lengths, access_digit))
+                digitmap=polycom_digitmap(ext_lengths, access_digit),
+                bg_image=vvx_bg if model == "polycom" else None)
             continue
         if model == "cisco79xx-sccp":
             continue        # CME's create-cnf-files owns this phone's config
