@@ -77,6 +77,10 @@ DEFAULT_SETTINGS = {
         "idle_text": "",
         "top_text": "",      # SPA top status bar (Station_Display_Name)
         "vvx_background": "",  # media/<file> served to VVX as wallpaper
+        # VVX idle-browser screensaver: minutes until it kicks in, 0 = off.
+        # Renders /api/prov/ssaver.xhtml full-screen — the ONE surface on a
+        # VVX with no chrome and no dimming gradient over it.
+        "vvx_screensaver_min": 0,
     },
 }
 
@@ -1183,7 +1187,8 @@ def _prov_files(parsed, app_url=None):
         idle_seconds=_idle_seconds(s),
         idle_text=(ph.get("idle_text") or "").strip() or None,
         top_text=(ph.get("top_text") or "").strip() or None,
-        vvx_bg=(ph.get("vvx_background") or "").strip() or None)
+        vvx_bg=(ph.get("vvx_background") or "").strip() or None,
+        vvx_ss_min=int(ph.get("vvx_screensaver_min") or 0))
 
 
 # ---------------- XML phone services (router/xmlapps.py) ----------------
@@ -1321,6 +1326,16 @@ def api_phones_xmlurls():
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds, "urls": urls,
                     "results": results, "errors": errors})
+
+
+@app.route("/api/prov/ssaver.xhtml")
+def api_prov_ssaver():
+    """Full-screen page the VVX's idle-browser screensaver renders — the
+    microbrowser is limited, so keep it to one absolute-URL image."""
+    return Response(
+        f'<html><body bgcolor="#000000"><p align="center">'
+        f'<img src="http://{_app_url()}/api/media/vvx-ssaver.jpg"/>'
+        f"</p></body></html>", mimetype="text/html")
 
 
 @app.route("/api/prov/spadir.xml")

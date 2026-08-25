@@ -361,7 +361,8 @@ def polycom_digitmap(ext_lengths, access_digit=None):
 
 
 def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
-                digitmap=None, bg_image=None):
+                digitmap=None, bg_image=None, screensaver_url=None,
+                screensaver_min=0):
     """<mac>-reg.cfg — minimal registration parameters for a Polycom.
     The line-key label shows the NUMBER; the friendly name rides displayName.
 
@@ -380,6 +381,17 @@ def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
         # background bitmap slot 1.
         dial += (f'\n  <bg bg.color.selection="2,1"'
                  f' bg.color.bm.1.name="{_x(bg_image)}"/>')
+    if screensaver_url and screensaver_min:
+        # VVX-only, UCS 5.x params (up./mb. would be ignored or worse on a
+        # SoundPoint): idle browser as the screensaver — the one full-screen
+        # surface with no status bar, line bar, or dimming gradient.
+        # If the phone shows its clock animation instead, the type enum is
+        # the first thing to revisit (2 = idle browser on UCS 5.x).
+        dial += (f'\n  <ss mb.idleDisplay.home="{_x(screensaver_url)}"'
+                 f' mb.idleDisplay.refresh="3600"'
+                 f' up.screenSaver.enabled="1"'
+                 f' up.screenSaver.waitTime="{int(screensaver_min)}"'
+                 f' up.screenSaver.type="2"/>')
     return f"""<?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <polycomConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <reg
@@ -899,7 +911,7 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                        directory_entries=None, app_url=None, models=None,
                        access_digit=None, sip_transport="udp",
                        firmware_load=None, idle_seconds=0, idle_text=None,
-                       top_text=None, vvx_bg=None):
+                       top_text=None, vvx_bg=None, vvx_ss_min=0):
     """All bootstrap files for currently provisioned pools.
     Returns {filename: content}.
 
@@ -954,10 +966,15 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
             # one file shape for both: a SoundPoint IP 550 on UC Software
             # 4.0.x and a VVX600 on 5.x+ take the same parameters — except
             # the color background, which only a VVX gets
+            is_vvx = model == "polycom"
             files[f"{flat}-reg.cfg"] = polycom_reg(
                 number, label, server_ip, gmt_offset_sec,
                 digitmap=polycom_digitmap(ext_lengths, access_digit),
-                bg_image=vvx_bg if model == "polycom" else None)
+                bg_image=vvx_bg if is_vvx else None,
+                screensaver_url=(f"http://{app_url}/api/prov/ssaver.xhtml"
+                                 if is_vvx and app_url and vvx_ss_min
+                                 else None),
+                screensaver_min=vvx_ss_min)
             continue
         if model == "cisco79xx-sccp":
             continue        # CME's create-cnf-files owns this phone's config
