@@ -32,14 +32,17 @@
   <button data-tab="phones" data-roles="router">Phones</button>
   <button data-tab="ports" data-roles="router">Voice Ports</button>
   <button data-tab="ivr" data-roles="router">IVR / Audio</button>
-  <button data-tab="netmap" data-roles="router,switch">Map</button>
-  <button data-tab="unifi" data-roles="router,switch">UniFi</button>
+  <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
+  <button data-tab="unifi" data-roles="unifi">Ports &amp; Devices</button>
+  <button data-tab="ufclients" data-roles="unifi">Clients</button>
+  <button data-tab="ufnets" data-roles="unifi">Networks &amp; WiFi</button>
+  <button data-tab="uffw" data-roles="unifi">Firewall</button>
   <button data-tab="security" data-roles="router,switch">Security</button>
   <button data-tab="switch" data-roles="switch">Switch Ports</button>
   <button data-tab="billing" data-roles="router">Billing</button>
   <button data-tab="console" data-roles="router,switch">Console</button>
   <button data-tab="config" data-roles="router,switch">Raw Config</button>
-  <button data-tab="settings" data-roles="router,switch">Devices</button>
+  <button data-tab="settings" data-roles="router,switch,unifi">Devices</button>
 </nav>
 
 <main>
@@ -677,36 +680,6 @@
         power on whatever's plugged in, or disable the port entirely. Configure the
         controller connection on the Devices tab.</p>
       <div id="unifi-devs"></div>
-    </div>
-    <div class="panel">
-      <h2>Clients <input id="ufc-filter" placeholder="filter…" style="margin-left:10px;width:12em"></h2>
-      <table id="ufc-table">
-        <thead><tr><th>Name</th><th>IP</th><th>MAC</th><th>Network</th><th>Where</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <div class="panel">
-      <h2>Networks &amp; WiFi <span class="hint" style="margin-left:8px">read-only for now</span></h2>
-      <table id="ufn-table">
-        <thead><tr><th>Network</th><th>VLAN</th><th>Subnet</th><th>DHCP</th><th>Purpose</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <table id="ufw-table" style="margin-top:10px">
-        <thead><tr><th>SSID</th><th>State</th><th>Security</th><th>Network</th><th>Flags</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <div class="panel">
-      <h2>Firewall &amp; port forwards <span class="hint" style="margin-left:8px">read-only</span></h2>
-      <table id="uff-table">
-        <thead><tr><th>Ruleset</th><th>#</th><th>Rule</th><th>Action</th><th>Src</th><th>Dst</th><th>Proto/Port</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <table id="ufp-table" style="margin-top:10px">
-        <thead><tr><th>Port forward</th><th>Proto</th><th>Port</th><th>Forwards to</th><th>State</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div id="uft-rules" class="hint"></div>
       <div id="unifi-port-edit" class="panel" hidden style="margin-top:10px">
         <h2 id="upe-title">Port</h2>
         <div class="form-row">
@@ -719,6 +692,45 @@
           <button id="upe-cancel" class="small">Cancel</button>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section id="tab-ufclients" class="tab">
+    <div class="panel">
+      <h2>Clients <input id="ufc-filter" placeholder="filter…" style="margin-left:10px;width:12em"></h2>
+      <table id="ufc-table">
+        <thead><tr><th>Name</th><th>IP</th><th>MAC</th><th>Network</th><th>Where</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-ufnets" class="tab">
+    <div class="panel">
+      <h2>Networks &amp; WiFi <span class="hint" style="margin-left:8px">read-only for now</span></h2>
+      <table id="ufn-table">
+        <thead><tr><th>Network</th><th>VLAN</th><th>Subnet</th><th>DHCP</th><th>Purpose</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <table id="ufw-table" style="margin-top:10px">
+        <thead><tr><th>SSID</th><th>State</th><th>Security</th><th>Network</th><th>Flags</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="tab-uffw" class="tab">
+    <div class="panel">
+      <h2>Firewall &amp; port forwards <span class="hint" style="margin-left:8px">read-only</span></h2>
+      <table id="uff-table">
+        <thead><tr><th>Ruleset</th><th>#</th><th>Rule</th><th>Action</th><th>Src</th><th>Dst</th><th>Proto/Port</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <table id="ufp-table" style="margin-top:10px">
+        <thead><tr><th>Port forward</th><th>Proto</th><th>Port</th><th>Forwards to</th><th>State</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="uft-rules" class="hint"></div>
     </div>
   </section>
 

@@ -258,12 +258,28 @@ def api_devices():
             "hostname": sess.hostname if sess else None,
             "last_refresh": st["last_refresh"],
         })
+    # the UniFi controller rides the same selector as a virtual device
+    u = load_settings().get("unifi") or {}
+    if u.get("url") and u.get("username"):
+        host = re.sub(r"^https?://", "", u["url"]).split("/")[0]
+        out.append({"id": "unifi", "name": f"UniFi ({host})",
+                    "role": "unifi", "transport": "api",
+                    "connected": True, "hostname": host,
+                    "last_refresh": None})
     return jsonify({"devices": out})
 
 
 @app.route("/api/state")
 def api_state():
     dev = req_device()
+    if dev == "unifi":
+        u = load_settings().get("unifi") or {}
+        host = re.sub(r"^https?://", "", u.get("url", "")).split("/")[0]
+        return jsonify({"connected": bool(u.get("url")), "role": "unifi",
+                        "hostname": host or "UniFi",
+                        "transport": "controller API", "summary": None,
+                        "version": "", "uptime": "", "last_refresh": None,
+                        "options": {}})
     conf = hub.device_conf(dev)
     sess = hub.sessions.get(dev)
     st = hub.dev_state(dev)

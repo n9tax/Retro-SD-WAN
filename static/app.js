@@ -85,7 +85,14 @@ function applyRoleTabs() {
     b.style.display = show ? "" : "none";
     if (!show && b.classList.contains("active")) activeHidden = true;
   });
-  if (activeHidden) $$("#tabs button")[0].click();
+  if (activeHidden)
+    $$("#tabs button").find((b) => b.style.display !== "none")?.click();
+  // NVRAM/refresh are Cisco concepts; the controller has neither
+  const cisco = role !== "unifi";
+  $("#btn-refresh").disabled = !cisco;
+  $("#btn-save").disabled = !cisco;
+  $("#btn-save").title = cisco ? "write memory"
+    : "the UniFi controller persists its own config";
 }
 
 $("#device-select").addEventListener("change", async (e) => {
@@ -2323,6 +2330,9 @@ const TAB_LOADERS = {
     $("#dsp-out").textContent = "couldn't read DSP info"; }); },
   netmap: loadNetmap,
   unifi: loadUnifiTab,
+  ufclients: loadUnifiClientsTab,
+  ufnets: loadUnifiNets,
+  uffw: loadUnifiNets,
   ivr: loadIvr,
   switch: loadSwitch,
   security: loadSecurity,
@@ -2545,8 +2555,12 @@ async function loadUnifiTab() {
         { body: { action: "restart", mac: b.dataset.ufrestart } });
       toast(r.ok ? `${b.dataset.ufname} restarting` : "UniFi: " + r.error, !r.ok);
     })));
+}
+
+async function loadUnifiClientsTab() {
+  const d = await api("/api/unifi/overview");
+  if (d.configured && !d.error) UF = d;
   renderUnifiClients();
-  loadUnifiNets().catch(() => {});
 }
 
 function renderUnifiClients() {
