@@ -382,11 +382,13 @@ def polycom_reg(number, label, server_ip, gmt_offset_sec=-18000,
         dial += (f'\n  <bg bg.color.selection="2,1"'
                  f' bg.color.bm.1.name="{_x(bg_image)}"/>')
     if screensaver_url and screensaver_min:
-        # VVX-only, UCS 5.x params (up./mb. would be ignored or worse on a
-        # SoundPoint): idle browser as the screensaver — the one full-screen
-        # surface with no status bar, line bar, or dimming gradient.
-        # If the phone shows its clock animation instead, the type enum is
-        # the first thing to revisit (2 = idle browser on UCS 5.x).
+        # VVX-only, UCS 5.x params. FIELD-TESTED CAVEAT: mb.idleDisplay
+        # REPLACES the resting Lines view persistently (it is the "idle
+        # display", not a dismissable screensaver — buttons don't bring the
+        # Lines screen back), and its content only refetches every
+        # `refresh` seconds. The true picture-frame screensaver needs USB
+        # media. Enable this only if the browser page IS the desired
+        # permanent idle face of the phone.
         dial += (f'\n  <ss mb.idleDisplay.home="{_x(screensaver_url)}"'
                  f' mb.idleDisplay.refresh="3600"'
                  f' up.screenSaver.enabled="1"'
