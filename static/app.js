@@ -2685,7 +2685,19 @@ function openUnifiPort(key) {
   $("#upe-dup").value = p.full_duplex === false ? "half" : "full";
   $("#upe-dup").disabled = p.autoneg;
   $("#upe-iso").checked = !!p.isolation;
-  $("#unifi-port-edit").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  // what's plugged in: another UniFi device (by its uplink), or a client
+  const child = UF.devices.find((d) =>
+    d.uplink_mac === mac && String(d.uplink_port) === idx);
+  const cl = UF.clients.find((c) =>
+    c.wired && c.sw_mac === mac && String(c.sw_port) === idx);
+  $("#upe-conn").textContent = child
+    ? `Connected: ${child.name} — UniFi ${child.model || ""}, ${child.ip || "?"} (${child.mac})`
+    : cl
+    ? `Connected: ${cl.name || "unnamed"} — ${cl.ip || "no ip"} (${cl.mac}${cl.oui ? ", " + cl.oui : ""})`
+    : p.up
+    ? `Link up at ${p.speed >= 1000 ? p.speed / 1000 + "G" : p.speed + "M"} — no client identified`
+    : "Nothing connected";
+  $("#unifi-port-edit").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 $("#upe-speed").addEventListener("change", () =>
   ($("#upe-dup").disabled = $("#upe-speed").value === "auto"));

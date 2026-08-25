@@ -679,9 +679,9 @@
       <p class="hint">Live from the controller. Click a port to rename it, flip PoE, cycle
         power on whatever's plugged in, or disable the port entirely. Configure the
         controller connection on the Devices tab.</p>
-      <div id="unifi-devs"></div>
-      <div id="unifi-port-edit" class="panel" hidden style="margin-top:10px">
+      <div id="unifi-port-edit" class="panel" hidden style="margin-bottom:10px">
         <h2 id="upe-title">Port</h2>
+        <div id="upe-conn" class="hint" style="margin-bottom:6px"></div>
         <div class="form-row">
           <label>Name <input id="upe-name" style="width:11em"></label>
           <label>Mode <select id="upe-fwd" title="what the port carries">
@@ -708,6 +708,7 @@
           <button id="upe-cancel" class="small">Cancel</button>
         </div>
       </div>
+      <div id="unifi-devs"></div>
     </div>
   </section>
 
