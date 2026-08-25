@@ -231,6 +231,11 @@ def merge_unifi(graph, udevs, unets):
     # the gateway's WAN is, by definition, a cloud
     if gateway:
         gkey = f"unifi:{gateway['mac']}"
+        for n in (unets or [])[:12]:
+            if n.get("ip_subnet"):
+                nodes[gkey]["detail"].append(
+                    f"{n.get('name')}: {n['ip_subnet']}"
+                    + (f" (vlan {n['vlan']})" if n.get("vlan") else ""))
         nodes.setdefault("cloud:internet", {
             "key": "cloud:internet", "kind": "cloud", "label": "Internet",
             "managed": False, "online": True, "detail": []})

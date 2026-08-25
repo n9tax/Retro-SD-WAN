@@ -2507,7 +2507,11 @@ async function loadUnifiTab() {
     const head = `<h2 style="margin-top:14px">${dev.name}
       <span class="hint" style="margin-left:8px">${dev.model || ""} · ${dev.ip || "?"} ·
         ${dev.state === 1 ? "online" : '<span style="color:#ff3b30">OFFLINE</span>'} ·
-        v${dev.version || "?"}</span></h2>`;
+        v${dev.version || "?"}</span>
+      <span class="right">
+        <button class="small" data-uflocate="${dev.mac}" title="blink this device's LED">Locate</button>
+        <button class="small" data-ufrestart="${dev.mac}" data-ufname="${dev.name}">Restart</button>
+      </span></h2>`;
     if (!dev.ports.length) return head;   // APs: card only
     const tiles = dev.ports.map((p) => {
       const client = who[dev.mac + "|" + p.idx];
@@ -2524,6 +2528,95 @@ async function loadUnifiTab() {
   }).join("");
   $$("#unifi-devs [data-uf]").forEach((el) =>
     el.addEventListener("click", () => openUnifiPort(el.dataset.uf)));
+  $$("#unifi-devs [data-uflocate]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      const on = b.dataset.on !== "1";
+      const r = await api("/api/unifi/cmd",
+        { body: { action: on ? "locate" : "unlocate", mac: b.dataset.uflocate } });
+      if (!r.ok) return toast("UniFi: " + r.error, true);
+      b.dataset.on = on ? "1" : "";
+      b.textContent = on ? "Locating…" : "Locate";
+      toast(on ? "LED blinking — press again to stop" : "locate off");
+    })));
+  $$("#unifi-devs [data-ufrestart]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      if (!confirm(`Restart ${b.dataset.ufname}? It drops off the network for a couple of minutes.`)) return;
+      const r = await api("/api/unifi/cmd",
+        { body: { action: "restart", mac: b.dataset.ufrestart } });
+      toast(r.ok ? `${b.dataset.ufname} restarting` : "UniFi: " + r.error, !r.ok);
+    })));
+  renderUnifiClients();
+  loadUnifiNets().catch(() => {});
+}
+
+function renderUnifiClients() {
+  if (!UF) return;
+  const f = ($("#ufc-filter").value || "").toLowerCase();
+  const devname = {};
+  UF.devices.forEach((d) => (devname[d.mac] = d.name));
+  const rows = UF.clients
+    .filter((c) => !f || JSON.stringify(c).toLowerCase().includes(f))
+    .slice(0, 200)
+    .map((c) => `<tr${c.blocked ? ' style="color:#ff3b30"' : ""}>
+      <td>${c.name || ""}${c.blocked ? " (BLOCKED)" : ""}</td>
+      <td>${c.ip || ""}</td><td class="mono">${c.mac}</td>
+      <td>${c.network || ""}</td>
+      <td>${c.wired ? (devname[c.sw_mac] || "") + (c.sw_port ? " p" + c.sw_port : "")
+                    : (c.essid || "wifi")}</td>
+      <td><button class="small ${c.blocked ? "accent" : "danger"}"
+        data-ufblock="${c.mac}" data-ufbname="${(c.name || c.mac)}"
+        data-blocked="${c.blocked ? 1 : ""}">${c.blocked ? "unblock" : "block"}</button></td>
+    </tr>`).join("");
+  $("#ufc-table tbody").innerHTML = rows || `<tr><td colspan="6">no clients</td></tr>`;
+  $$("#ufc-table [data-ufblock]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      const blocking = !b.dataset.blocked;
+      if (blocking && !confirm(`BLOCK ${b.dataset.ufbname}? It loses all network access until unblocked.`)) return;
+      const r = await api("/api/unifi/cmd",
+        { body: { action: blocking ? "block" : "unblock", mac: b.dataset.ufblock } });
+      toast(r.ok ? `${b.dataset.ufbname} ${blocking ? "blocked" : "unblocked"}` : "UniFi: " + r.error, !r.ok);
+      if (r.ok) setTimeout(() => loadUnifiTab().catch(() => {}), 2000);
+    })));
+}
+$("#ufc-filter").addEventListener("input", renderUnifiClients);
+
+async function loadUnifiNets() {
+  const d = await api("/api/unifi/networks");
+  if (!d.configured || d.error) return;
+  $("#ufn-table tbody").innerHTML = d.networks.map((n) => `<tr>
+    <td>${n.name}</td><td>${n.vlan ?? ""}</td><td class="mono">${n.subnet || ""}</td>
+    <td>${n.dhcp ? n.dhcp_range || "on" : ""}</td><td>${n.purpose || ""}</td>
+  </tr>`).join("") || `<tr><td colspan="5">none</td></tr>`;
+  $("#ufw-table tbody").innerHTML = d.wlans.map((w) => `<tr>
+    <td>${w.ssid}</td>
+    <td>${w.enabled ? "on" : '<span style="color:#ff3b30">off</span>'}</td>
+    <td>${w.security || ""}</td><td>${w.network || ""}</td>
+    <td>${[w.guest ? "guest" : "", w.hidden ? "hidden" : ""].filter(Boolean).join(" ")}</td>
+  </tr>`).join("") || `<tr><td colspan="5">none</td></tr>`;
+  let fw = d.firewall_rules.map((r) => `<tr>
+    <td>${r.ruleset || ""}</td><td>${r.index ?? ""}</td>
+    <td>${r.name || ""}${r.enabled ? "" : " (disabled)"}</td>
+    <td>${r.action || ""}</td><td>${r.src}</td><td>${r.dst}</td>
+    <td>${r.proto}${r.dst_port ? ":" + r.dst_port : ""}</td>
+  </tr>`).join("");
+  // new UniFi OS uses the zone-based firewall instead of classic rules
+  if (!fw && (d.firewall_policies || []).length)
+    fw = d.firewall_policies.map((p) => `<tr${p.enabled ? "" : ' style="opacity:.5"'}>
+      <td>${p.src} &rarr; ${p.dst}</td><td>${p.index ?? ""}</td>
+      <td>${p.name || ""}${p.predefined ? " *" : ""}</td>
+      <td>${p.action || ""}</td><td>${p.src}</td><td>${p.dst}</td><td></td>
+    </tr>`).join("") +
+      `<tr><td colspan="7" class="hint">* predefined by UniFi — zone-based firewall, read via the v2 API</td></tr>`;
+  $("#uff-table tbody").innerHTML = fw || `<tr><td colspan="7">no firewall rules</td></tr>`;
+  $("#ufp-table tbody").innerHTML = d.port_forwards.map((p) => `<tr>
+    <td>${p.name || ""}</td><td>${p.proto || ""}</td><td>${p.dst_port || ""}</td>
+    <td class="mono">${p.fwd}</td>
+    <td>${p.enabled ? "on" : '<span style="color:#ff3b30">off</span>'}</td>
+  </tr>`).join("") || `<tr><td colspan="5">no port forwards</td></tr>`;
+  $("#uft-rules").textContent = d.traffic_rules.length
+    ? `Plus ${d.traffic_rules.length} v2 traffic rule(s): ` +
+      d.traffic_rules.map((t) => `${t.name} (${t.action}${t.enabled ? "" : ", disabled"})`).join("; ")
+    : "";
 }
 
 function openUnifiPort(key) {

@@ -105,6 +105,55 @@ class UnifiClient:
         """Port profiles (All / Disabled / per-VLAN...)."""
         return self._net("GET", "/rest/portconf").get("data", [])
 
+    def wlans(self):
+        return self._net("GET", "/rest/wlanconf").get("data", [])
+
+    def firewall_rules(self):
+        return self._net("GET", "/rest/firewallrule").get("data", [])
+
+    def firewall_groups(self):
+        return self._net("GET", "/rest/firewallgroup").get("data", [])
+
+    def port_forwards(self):
+        return self._net("GET", "/rest/portforward").get("data", [])
+
+    def _v2(self, path):
+        """The undocumented v2 surface (UniFi OS 3.x+) — read-only here;
+        Ubiquiti reshuffles it between releases, so callers must tolerate
+        failures."""
+        site = urllib.parse.quote(self.site, safe="")
+        data = self._req("GET", f"{self._prefix()}/v2/api/site/{site}/{path}")
+        return data if isinstance(data, list) else data.get("data", [])
+
+    def traffic_rules(self):
+        return self._v2("trafficrules")
+
+    def firewall_policies(self):
+        """Zone-based firewall policies (replaces classic rules on new
+        UniFi OS)."""
+        return self._v2("firewall-policies")
+
+    def firewall_zones(self):
+        return self._v2("firewall/zone")
+
+    # ---- safe writes: nothing here can take a network down ----
+
+    def block_client(self, mac, block=True):
+        return self._net("POST", "/cmd/stamgr",
+                         {"cmd": "block-sta" if block else "unblock-sta",
+                          "mac": (mac or "").lower()})
+
+    def locate(self, mac, on=True):
+        """Blink the device's LED — the which-AP-is-which button."""
+        return self._net("POST", "/cmd/devmgr",
+                         {"cmd": "set-locate" if on else "unset-locate",
+                          "mac": (mac or "").lower()})
+
+    def restart_device(self, mac):
+        return self._net("POST", "/cmd/devmgr",
+                         {"cmd": "restart", "mac": (mac or "").lower(),
+                          "reboot_type": "soft"})
+
     def update_device(self, device_id, body):
         return self._net("PUT", f"/rest/device/{device_id}", body)
 

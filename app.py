@@ -612,8 +612,116 @@ def api_unifi_overview():
             "network": x.get("network"),
             "sw_mac": x.get("sw_mac"),
             "sw_port": x.get("sw_port"),
+            "essid": x.get("essid"),
+            "blocked": bool(x.get("blocked")),
         } for x in clients],
     })
+
+
+@app.route("/api/unifi/networks")
+def api_unifi_networks():
+    """Read-only UniFi config browsing: networks/VLANs, WLANs, firewall
+    rules (classic + v2 traffic rules where present), port forwards."""
+    try:
+        c = _unifi_client()
+        if c is None:
+            return jsonify({"configured": False})
+        nets = [{
+            "name": n.get("name"), "purpose": n.get("purpose"),
+            "vlan": n.get("vlan") if n.get("vlan_enabled") or n.get("vlan")
+            else None,
+            "subnet": n.get("ip_subnet"),
+            "dhcp": bool(n.get("dhcpd_enabled")),
+            "dhcp_range": (f"{n.get('dhcpd_start')} - {n.get('dhcpd_stop')}"
+                           if n.get("dhcpd_enabled") and n.get("dhcpd_start")
+                           else ""),
+            "enabled": n.get("enabled", True),
+        } for n in c.networks()]
+        netname = {n.get("_id"): n.get("name") for n in c.networks()}
+        wlans = [{
+            "ssid": w.get("name"), "enabled": w.get("enabled"),
+            "security": w.get("security"),
+            "network": netname.get(w.get("networkconf_id"), ""),
+            "guest": bool(w.get("is_guest")),
+            "hidden": bool(w.get("hide_ssid")),
+        } for w in c.wlans()]
+        groups = {g.get("_id"): g.get("name") for g in c.firewall_groups()}
+
+        def side(rule, pfx):
+            g = [groups.get(x, "?") for x in
+                 rule.get(f"{pfx}_firewallgroup_ids") or []]
+            return ", ".join(g) or rule.get(f"{pfx}_address") or "any"
+        rules = [{
+            "ruleset": r.get("ruleset"), "index": r.get("rule_index"),
+            "name": r.get("name"), "action": r.get("action"),
+            "enabled": r.get("enabled"),
+            "src": side(r, "src"), "dst": side(r, "dst"),
+            "proto": r.get("protocol") or "all",
+            "dst_port": r.get("dst_port") or "",
+        } for r in sorted(c.firewall_rules(),
+                          key=lambda r: (r.get("ruleset") or "",
+                                         r.get("rule_index") or 0))]
+        pf = [{
+            "name": p.get("name"), "enabled": p.get("enabled"),
+            "proto": p.get("proto"), "dst_port": p.get("dst_port"),
+            "fwd": f"{p.get('fwd')}:{p.get('fwd_port')}",
+        } for p in c.port_forwards()]
+        traffic = []
+        try:
+            traffic = [{
+                "name": t.get("description") or t.get("name"),
+                "action": t.get("action"), "enabled": t.get("enabled"),
+            } for t in c.traffic_rules()]
+        except Exception:
+            pass   # older controller / surface moved — strictly optional
+        policies = []
+        try:
+            zones = {z.get("_id"): z.get("name")
+                     for z in c.firewall_zones()}
+            policies = [{
+                "name": p.get("name"),
+                "action": p.get("action"),
+                "enabled": p.get("enabled"),
+                "src": zones.get((p.get("source") or {}).get("zone_id"), "?"),
+                "dst": zones.get((p.get("destination") or {})
+                                 .get("zone_id"), "?"),
+                "index": p.get("index"),
+                "predefined": bool(p.get("predefined")),
+            } for p in c.firewall_policies()]
+        except Exception:
+            pass   # v2 zone firewall absent on older controllers
+        return jsonify({"configured": True, "networks": nets, "wlans": wlans,
+                        "firewall_rules": rules, "port_forwards": pf,
+                        "traffic_rules": traffic,
+                        "firewall_policies": policies})
+    except Exception as e:
+        return jsonify({"configured": True, "error": str(e)})
+
+
+@app.route("/api/unifi/cmd", methods=["POST"])
+def api_unifi_cmd():
+    """The safe write trio: block/unblock a client, locate (blink LED),
+    soft-restart a device. Nothing here can take a network down."""
+    body = request.json or {}
+    action = body.get("action")
+    mac = body.get("mac", "")
+    try:
+        c = _unifi_client()
+        if c is None:
+            return jsonify({"ok": False, "error": "UniFi not configured"})
+        if action == "block":
+            c.block_client(mac, True)
+        elif action == "unblock":
+            c.block_client(mac, False)
+        elif action in ("locate", "unlocate"):
+            c.locate(mac, action == "locate")
+        elif action == "restart":
+            c.restart_device(mac)
+        else:
+            return jsonify({"ok": False, "error": f"unknown action {action!r}"})
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
 
 
 @app.route("/api/unifi/port", methods=["POST"])
