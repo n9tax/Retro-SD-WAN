@@ -290,7 +290,7 @@ def _spa_xml_services(app_url):
 
 
 def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None,
-               idle_text=None):
+               idle_text=None, top_text=None):
     """Cisco SPA5xx flat-profile XML (fetched as spa<mac>.cfg via TFTP).
     app_url ('host:port' of this app) enables the live XML directory and
     services apps in the phone's menus. idle_text paints the SPA's idle
@@ -302,6 +302,11 @@ def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None,
     if (idle_text or "").strip():
         logo = (f"\n<Select_Logo>Text Logo</Select_Logo>"
                 f"\n<Text_Logo>{_x(idle_text.strip())}</Text_Logo>")
+    if (top_text or "").strip():
+        # the top status bar (next to the clock) is Station_Display_Name —
+        # its own surface, separate from the boot/idle Text_Logo
+        logo += (f"\n<Station_Display_Name>{_x(top_text.strip())}"
+                 f"</Station_Display_Name>")
     return f"""<flat-profile>
 <SPCP_Auto_Detect>No</SPCP_Auto_Detect>
 <Admin_Passwd></Admin_Passwd>
@@ -313,7 +318,7 @@ def spa_config(number, label, server_ip, gmt_offset_sec=-18000, app_url=None,
 <User_ID_1_>{number}</User_ID_1_>
 <Auth_ID_1_>{number}</Auth_ID_1_>
 <Use_Auth_ID_1_>No</Use_Auth_ID_1_>
-<Short_Name_1_>{disp}</Short_Name_1_>
+<Short_Name_1_>{number}</Short_Name_1_>
 <Station_Name>{disp}</Station_Name>
 <Primary_NTP_Server>{server_ip}</Primary_NTP_Server>
 </flat-profile>
@@ -886,7 +891,8 @@ def spa_directory_page(entries, page):
 def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
                        directory_entries=None, app_url=None, models=None,
                        access_digit=None, sip_transport="udp",
-                       firmware_load=None, idle_seconds=0, idle_text=None):
+                       firmware_load=None, idle_seconds=0, idle_text=None,
+                       top_text=None):
     """All bootstrap files for currently provisioned pools.
     Returns {filename: content}.
 
@@ -949,7 +955,8 @@ def provisioning_files(parsed, server_ip, gmt_offset_sec=-18000,
         if model in ("auto", "spa5xx"):
             files[f"spa{flat}.cfg"] = spa_config(number, label, server_ip,
                                                  gmt_offset_sec, app_url,
-                                                 idle_text=idle_text)
+                                                 idle_text=idle_text,
+                                                 top_text=top_text)
         if model in CNF_MODELS and flat not in sccp_macs:
             # one mechanism, two families: an 88xx/78xx and a 79x1-or-later
             # on a SIP load both boot from SEP<MAC>.cnf.xml.

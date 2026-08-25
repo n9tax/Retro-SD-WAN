@@ -75,6 +75,7 @@ DEFAULT_SETTINGS = {
         # take over the phone's idle screen at all.
         "idle_seconds": 0,
         "idle_text": "",
+        "top_text": "",      # SPA top status bar (Station_Display_Name)
     },
 }
 
@@ -1179,7 +1180,8 @@ def _prov_files(parsed, app_url=None):
         sip_transport=ph.get("sip_transport", "udp"),
         firmware_load=ph.get("firmware_load", ""),
         idle_seconds=_idle_seconds(s),
-        idle_text=(ph.get("idle_text") or "").strip() or None)
+        idle_text=(ph.get("idle_text") or "").strip() or None,
+        top_text=(ph.get("top_text") or "").strip() or None)
 
 
 # ---------------- XML phone services (router/xmlapps.py) ----------------
@@ -1304,6 +1306,7 @@ def api_phones_xmlurls():
         return jsonify({"urls": urls, "apps": XML_APPS,
                         "idle_seconds": idle,
                         "idle_text": s["phones"].get("idle_text", ""),
+                        "top_text": s["phones"].get("top_text", ""),
                         "sccp": bool(parsed_or_refresh(
                             req_device("router"))["telephony_service"])})
     dev = req_device("router")

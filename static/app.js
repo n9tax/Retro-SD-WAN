@@ -1060,6 +1060,7 @@ async function loadXmlApps() {
   const d = await api("/api/phones/xmlurls");
   $("#xml-idle-secs").value = d.idle_seconds || "";
   $("#xml-idle-text").value = d.idle_text || "";
+  $("#xml-top-text").value = d.top_text || "";
   const rows = Object.entries(d.urls).map(([k, url]) => {
     // the menu URL is what the Services key opens; name the app it lands on
     const app = k === "services" ? "menu of all apps"
@@ -1093,7 +1094,8 @@ $("#xml-idle-save").addEventListener("click", (e) =>
   busy(e.target, async () => {
     await api("/api/settings", { body: { phones: {
       idle_seconds: parseInt($("#xml-idle-secs").value || "0", 10) || 0,
-      idle_text: $("#xml-idle-text").value.trim() } } });
+      idle_text: $("#xml-idle-text").value.trim(),
+      top_text: $("#xml-top-text").value.trim() } } });
     toast("idle screen saved — Push provisioning files, or re-apply to SCCP phones");
     await loadXmlApps();
   })
