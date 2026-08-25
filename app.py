@@ -618,9 +618,15 @@ def api_unifi_overview():
         return jsonify({"configured": False})
     devices = unifimod.summarize_devices(c.devices())
     clients = c.clients()
+    try:
+        networks = [{"id": n.get("_id"), "name": n.get("name")}
+                    for n in c.networks() if n.get("purpose") != "wan"]
+    except Exception:
+        networks = []
     return jsonify({
         "configured": True,
         "devices": devices,
+        "networks": networks,
         "clients": [{
             "name": x.get("name") or x.get("hostname") or x.get("mac"),
             "ip": x.get("ip"), "mac": x.get("mac"),
@@ -753,7 +759,12 @@ def api_unifi_port():
         c.set_port(body.get("mac"), body.get("port_idx"),
                    name=st.get("name"),
                    poe_mode=st.get("poe_mode"),
-                   disabled=st.get("disabled"))
+                   forward=st.get("forward"),
+                   native_id=st.get("native_id"),
+                   autoneg=st.get("autoneg"),
+                   speed=st.get("speed"),
+                   full_duplex=st.get("full_duplex"),
+                   isolation=st.get("isolation"))
         return jsonify({"ok": True})
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})

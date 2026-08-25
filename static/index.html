@@ -684,9 +684,25 @@
         <h2 id="upe-title">Port</h2>
         <div class="form-row">
           <label>Name <input id="upe-name" style="width:11em"></label>
+          <label>Mode <select id="upe-fwd" title="what the port carries">
+            <option value="all">trunk — all networks</option>
+            <option value="native">access — native network only</option>
+            <option value="disabled">DISABLED</option>
+          </select></label>
+          <label>Native network <select id="upe-net"></select></label>
           <label>PoE <select id="upe-poe"><option value="">n/a</option>
-            <option value="auto">auto</option><option value="off">off</option></select></label>
-          <label class="checkbox"><input id="upe-enabled" type="checkbox"> port enabled</label>
+            <option value="auto">auto</option><option value="off">off</option>
+            <option value="pasv24">passive 24V</option></select></label>
+          <label>Speed <select id="upe-speed">
+            <option value="auto">auto</option><option value="10">10M</option>
+            <option value="100">100M</option><option value="1000">1G</option>
+            <option value="10000">10G</option></select></label>
+          <label>Duplex <select id="upe-dup">
+            <option value="full">full</option><option value="half">half</option></select></label>
+          <label class="checkbox"><input id="upe-iso" type="checkbox"
+            title="isolated ports can only talk to the uplink, not each other"> isolate</label>
+        </div>
+        <div class="btn-row">
           <button id="upe-apply" class="accent small">Apply</button>
           <button id="upe-cycle" class="small" title="power-cycle the PoE device on this port">Cycle PoE</button>
           <button id="upe-cancel" class="small">Cancel</button>

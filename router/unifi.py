@@ -158,10 +158,16 @@ class UnifiClient:
         return self._net("PUT", f"/rest/device/{device_id}", body)
 
     def set_port(self, mac, port_idx, name=None, poe_mode=None,
-                 disabled=None):
-        """Apply a port override (merging with existing overrides).
-        disabled True/False swaps the port profile between the built-in
-        'Disabled' and 'All' profiles; None leaves the profile alone."""
+                 forward=None, native_id=None, autoneg=None, speed=None,
+                 full_duplex=None, isolation=None):
+        """Apply a port override (merged with existing overrides). Modern
+        UniFi does per-port config through override fields, not the old
+        All/Disabled profiles:
+          forward   all (trunk every network) | native (access: native
+                    network only) | disabled (port off)
+          native_id networkconf _id for the untagged/native network
+          autoneg   True = auto (clears any fixed speed); False needs speed
+        """
         port_idx = int(port_idx)
         dev = next((d for d in self.devices()
                     if d.get("mac") == mac), None)
@@ -176,16 +182,27 @@ class UnifiClient:
         if name is not None:
             ov["name"] = name
         if poe_mode is not None:
-            if poe_mode not in ("auto", "off"):
-                raise UnifiError("poe_mode must be auto or off")
+            if poe_mode not in ("auto", "off", "pasv24", "passthrough"):
+                raise UnifiError("poe_mode must be auto/off/pasv24/passthrough")
             ov["poe_mode"] = poe_mode
-        if disabled is not None:
-            profiles = {(p.get("name") or "").lower(): p["_id"]
-                        for p in self.portconf()}
-            want = "disabled" if disabled else "all"
-            if want not in profiles:
-                raise UnifiError(f"no '{want}' port profile on controller")
-            ov["portconf_id"] = profiles[want]
+        if forward is not None:
+            if forward not in ("all", "native", "customize", "disabled"):
+                raise UnifiError("forward must be all/native/customize/disabled")
+            ov["forward"] = forward
+        if native_id:
+            ov["native_networkconf_id"] = native_id
+        if isolation is not None:
+            ov["isolation"] = bool(isolation)
+        if autoneg is True:
+            ov["autoneg"] = True
+            ov.pop("speed", None)
+            ov.pop("full_duplex", None)
+        elif autoneg is False:
+            if int(speed or 0) not in (10, 100, 1000, 2500, 10000):
+                raise UnifiError("fixed speed must be 10/100/1000/2500/10000")
+            ov["autoneg"] = False
+            ov["speed"] = int(speed)
+            ov["full_duplex"] = full_duplex is not False
         return self.update_device(dev["_id"],
                                   {"port_overrides": overrides})
 
@@ -201,6 +218,8 @@ def summarize_devices(devices):
     """Trim stat/device to what the UI and map need."""
     out = []
     for d in devices:
+        ovmap = {o.get("port_idx"): o
+                 for o in d.get("port_overrides") or []}
         out.append({
             "name": d.get("name") or d.get("model") or d.get("mac"),
             "model": d.get("model"),
@@ -220,7 +239,16 @@ def summarize_devices(devices):
                 "poe": p.get("poe_enable"),
                 "poe_mode": p.get("poe_mode"),
                 "poe_power": _f(p.get("poe_power")),
+                "poe_capable": bool(p.get("port_poe")),
                 "media": p.get("media"),
+                "autoneg": p.get("autoneg", True),
+                "full_duplex": p.get("full_duplex", True),
+                "isolation": bool(p.get("isolation")),
+                "forward": (ovmap.get(p.get("port_idx")) or {}).get(
+                    "forward", p.get("forward") or "all"),
+                "native_id": (ovmap.get(p.get("port_idx")) or {}).get(
+                    "native_networkconf_id",
+                    p.get("native_networkconf_id") or ""),
             } for p in d.get("port_table") or []],
         })
     return out

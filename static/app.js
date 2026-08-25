@@ -2667,28 +2667,55 @@ function openUnifiPort(key) {
   const [mac, idx] = key.split("|");
   const dev = UF.devices.find((d) => d.mac === mac);
   const p = dev.ports.find((x) => String(x.idx) === idx);
-  UPE = { mac, idx: Number(idx), dev: dev.name, poe: !!p.poe_mode };
+  UPE = { mac, idx: Number(idx), dev: dev.name, poe: !!p.poe_capable,
+          was_fwd: p.forward || "all" };
   $("#unifi-port-edit").hidden = false;
   $("#upe-title").textContent = `${dev.name} — port ${idx}`;
   $("#upe-name").value = p.name || "";
-  $("#upe-poe").value = p.poe_mode === "off" ? "off" : p.poe_mode ? "auto" : "";
-  $("#upe-poe").disabled = !p.poe_mode;
-  $("#upe-cycle").disabled = !p.poe_mode || !(p.poe_power > 0);
-  $("#upe-enabled").checked = p.enable !== false;
+  $("#upe-fwd").value = ["all", "native", "disabled"].includes(p.forward)
+    ? p.forward : "all";
+  $("#upe-net").innerHTML =
+    `<option value="">(default)</option>` +
+    (UF.networks || []).map((n) =>
+      `<option value="${n.id}" ${n.id === p.native_id ? "selected" : ""}>${n.name}</option>`).join("");
+  $("#upe-poe").value = p.poe_capable ? (p.poe_mode || "auto") : "";
+  $("#upe-poe").disabled = !p.poe_capable;
+  $("#upe-cycle").disabled = !p.poe_capable || !(p.poe_power > 0);
+  $("#upe-speed").value = p.autoneg ? "auto" : String(p.speed || "auto");
+  $("#upe-dup").value = p.full_duplex === false ? "half" : "full";
+  $("#upe-dup").disabled = p.autoneg;
+  $("#upe-iso").checked = !!p.isolation;
   $("#unifi-port-edit").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
+$("#upe-speed").addEventListener("change", () =>
+  ($("#upe-dup").disabled = $("#upe-speed").value === "auto"));
 $("#upe-cancel").addEventListener("click", () => ($("#unifi-port-edit").hidden = true));
 $("#upe-apply").addEventListener("click", (e) =>
   busy(e.target, async () => {
     if (!UPE) return;
-    const en = $("#upe-enabled").checked;
-    if (!en && !confirm(`DISABLE ${UPE.dev} port ${UPE.idx}? If it's an uplink you'll cut off everything behind it.`)) return;
-    const set = { name: $("#upe-name").value.trim() };
+    const fwd = $("#upe-fwd").value;
+    if (fwd === "disabled" && UPE.was_fwd !== "disabled" &&
+        !confirm(`DISABLE ${UPE.dev} port ${UPE.idx}? If it's an uplink you'll cut off everything behind it.`)) return;
+    if (fwd !== UPE.was_fwd && fwd !== "disabled" && UPE.was_fwd === "all" &&
+        !confirm(`Change ${UPE.dev} port ${UPE.idx} from trunk to access? Tagged traffic on it stops flowing.`)) return;
+    const set = {
+      name: $("#upe-name").value.trim(),
+      forward: fwd,
+      isolation: $("#upe-iso").checked,
+    };
+    const net = $("#upe-net").value;
+    if (net) set.native_id = net;
     if (!$("#upe-poe").disabled && $("#upe-poe").value) set.poe_mode = $("#upe-poe").value;
-    set.disabled = !en;
+    const sp = $("#upe-speed").value;
+    if (sp === "auto") set.autoneg = true;
+    else {
+      set.autoneg = false;
+      set.speed = Number(sp);
+      set.full_duplex = $("#upe-dup").value !== "half";
+    }
     const r = await api("/api/unifi/port", { body: { mac: UPE.mac, port_idx: UPE.idx, set } });
     toast(r.ok ? `port ${UPE.idx} updated — device is reprovisioning` : "UniFi: " + r.error, !r.ok);
-    if (r.ok) { $("#unifi-port-edit").hidden = true; setTimeout(() => loadUnifiTab().catch(() => {}), 4000); }
+    if (r.ok) { $("#unifi-port-edit").hidden = true; setTimeout(() => loadUnifiTab().catch(() => {}), 5000); }
   })
 );
 $("#upe-cycle").addEventListener("click", (e) =>
