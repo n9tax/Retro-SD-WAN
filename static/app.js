@@ -1464,7 +1464,7 @@ async function loadExtGrid() {
     $("#recent-panel").hidden = false;
     $("#recent-list").innerHTML = d.recent.map((c) => `
       <div class="recent-row">
-        <span class="t">${(c.setup_time || "").slice(0, 24)}</span>
+        <span class="t">${(c.when || c.setup_time || "").slice(0, 24)}</span>
         <span class="n">${c.caller || "?"} → ${c.called || "?"}</span>
         <span class="${c.answered ? "ok" : "bad"}">${c.answered
           ? Math.floor(c.duration_sec / 60) + ":" + String(c.duration_sec % 60).padStart(2, "0")
@@ -1720,7 +1720,7 @@ function renderCdrTable() {
     ? CDR_CALLS.filter((c) => c.answered) : CDR_CALLS;
   $("#cdr-table tbody").innerHTML = calls.map((c) => `<tr>
     <td>${c.caller || "?"}</td><td>${c.called || "?"}</td>
-    <td>${c.setup_time || ""}</td>
+    <td>${c.when || c.setup_time || ""}</td>
     <td>${fmtDur(c.duration_sec)}</td>
     <td>${c.answered ? "answered" : "no answer"}</td>
     <td>${c.billable_minutes}</td>

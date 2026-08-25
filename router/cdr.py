@@ -47,6 +47,13 @@ def parse_call_records(text):
             key, val = m.group(1), m.group(2).strip()
             # first section wins for duplicated keys (GENERIC before TELE/H323)
             current.setdefault(key, val)
+            continue
+        # ConnectionId / IncomingConnectionId print as `Name[0x.. 0x..]` —
+        # no '=' — which is why they went uncaptured for so long. They are
+        # the only join key linking the legs of one call.
+        m = re.match(r"^(ConnectionId|IncomingConnectionId)\s*\[(.*)\]", line)
+        if m:
+            current.setdefault(m.group(1), m.group(2).strip())
     if current:
         legs.append(current)
     return [l for l in legs if l.get("SetupTime") or l.get("CallID")]
@@ -82,6 +89,21 @@ def time_is_set(s):
     return True
 
 
+def conn_norm(s):
+    """Normalize a ConnectionId to bare hex so the same GUID always compares
+    equal regardless of 0x/bracket/spacing formatting."""
+    h = re.sub(r"[^0-9A-Fa-f]", "", s or "").lower()
+    return h if h.strip("0") else ""     # all-zero GUID = no id
+
+
+def group_id_for(leg):
+    """All legs of one end-to-end call share the incoming leg's
+    ConnectionId: the incoming leg carries it as its own, every outgoing
+    leg points back to it via IncomingConnectionId."""
+    return (conn_norm(leg.get("IncomingConnectionId"))
+            or conn_norm(leg.get("ConnectionId")))
+
+
 def leg_key(leg):
     """Stable dedupe key for a leg across repeated polls."""
     basis = "|".join(str(leg.get(k, "")) for k in
@@ -110,6 +132,10 @@ class CdrStore:
             collected_at TEXT DEFAULT (datetime('now','localtime')),
             raw JSON
         )""")
+        try:  # migration: the cross-leg join key (see group_id_for)
+            con.execute("ALTER TABLE legs ADD COLUMN group_id TEXT")
+        except sqlite3.OperationalError:
+            pass
         con.commit()
         con.close()
 
@@ -125,11 +151,12 @@ class CdrStore:
                 key = leg_key(leg)
                 try:
                     con.execute(
-                        "INSERT INTO legs (key, connection_id, call_origin, "
-                        "peer_address, port, setup_time, connect_time, "
-                        "disconnect_time, duration_sec, disconnect_text, "
-                        "info_type, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (key, leg.get("ConnectionId", ""),
+                        "INSERT INTO legs (key, connection_id, group_id, "
+                        "call_origin, peer_address, port, setup_time, "
+                        "connect_time, disconnect_time, duration_sec, "
+                        "disconnect_text, info_type, raw) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (key, leg.get("ConnectionId", ""), group_id_for(leg),
                          leg.get("CallOrigin", ""), leg.get("PeerAddress", ""),
                          leg.get("Port", ""), leg.get("SetupTime", ""),
                          leg.get("ConnectTime", ""), leg.get("DisconnectTime", ""),
@@ -154,7 +181,10 @@ class CdrStore:
         groups = {}
         order = []
         for r in rows:
-            gid = r["connection_id"] or r["key"]
+            # legs of one call share group_id (the incoming leg's
+            # ConnectionId); rows from before that was parsed fall back to
+            # standing alone, exactly as they always did
+            gid = r["group_id"] or r["connection_id"] or r["key"]
             if gid not in groups:
                 groups[gid] = []
                 order.append(gid)
@@ -163,16 +193,25 @@ class CdrStore:
         calls = []
         for gid in order:
             legs = groups[gid]
-            # Prefer the authoritative Original*/Translated* numbers IOS
-            # records on each leg; fall back to CallOrigin/PeerAddress pairing
-            # for legs collected before those fields were kept.
+            raws = [json.loads(l["raw"] or "{}") for l in legs]
+            # The CALLER is whoever started it — same on every leg, so any
+            # authoritative field will do. The CALLED number is best read
+            # off an OUTGOING leg (CallOrigin=1) *after* translation: on an
+            # inbound-DID call the incoming leg says the DID was called,
+            # the outgoing leg knows which extension actually rang.
             caller = called = ""
-            for l in legs:
-                raw = json.loads(l["raw"] or "{}")
+            for raw in raws:
                 for f in ("OriginalCallingNumber", "TranslatedCallingNumber"):
                     if not caller and raw.get(f):
                         caller = raw[f]
-                for f in ("OriginalCalledNumber", "TranslatedCalledNumber"):
+            out_raws = [raw for l, raw in zip(legs, raws)
+                        if l["call_origin"] == "1"]
+            for f in ("TranslatedCalledNumber", "OriginalCalledNumber"):
+                for raw in out_raws:
+                    if not called and raw.get(f):
+                        called = raw[f]
+            for f in ("TranslatedCalledNumber", "OriginalCalledNumber"):
+                for raw in raws:
                     if not called and raw.get(f):
                         called = raw[f]
             if not caller:
@@ -201,9 +240,16 @@ class CdrStore:
             answered = dur > 0 or any(time_is_set(l["connect_time"])
                                       for l in legs)
             billable_min = max((dur + 59) // 60, 1) if (answered and dur >= minimum_sec) else 0
+            # SetupTime is a router-uptime tick counter, useless on paper —
+            # show the collection wall-clock instead when that's all we have
+            setup = legs[-1]["setup_time"]
+            when = setup
+            if re.match(r"^\d+\s*ms$", (setup or "").strip()):
+                when = min(l["collected_at"] for l in legs)
             calls.append({
                 "connection_id": gid,
                 "caller": caller, "called": called,
+                "when": when,
                 "setup_time": legs[-1]["setup_time"],
                 "disconnect_time": legs[0]["disconnect_time"],
                 "duration_sec": dur,
@@ -255,9 +301,9 @@ class CdrStore:
                          f"{'MIN:SEC':>7} {'CHARGE':>9}")
             lines.append("-" * w)
             total = 0.0
-            for c in sorted(calls, key=lambda x: x["setup_time"]):
+            for c in sorted(calls, key=lambda x: x.get("when") or x["setup_time"]):
                 dur = f"{c['duration_sec'] // 60}:{c['duration_sec'] % 60:02d}"
-                when = (c["setup_time"] or "")[:24]
+                when = (c.get("when") or c["setup_time"] or "")[:24]
                 lines.append(f"  {when:<24} {c['caller'] or '?':<11} "
                              f"{(c['called'] or '?')[:14]:<14} "
                              f"{dur:>7} {'$%.2f' % c['charge']:>9}")
