@@ -143,7 +143,13 @@ class Capture:
         self.meta = {}          # iface, filter, mode, started, pcap
 
     def running(self):
-        return self.proc is not None and self.proc.poll() is None
+        """The capture is only alive if EVERY stage is. In ERSPAN mode the
+        head (tcpdump) can die while tshark sits waiting on a pipe that
+        will never close — which used to look like a running capture that
+        never produced another packet."""
+        if self.proc is None or self.proc.poll() is not None:
+            return False
+        return all(p.poll() is None for p in getattr(self, "_chain", []) if p)
 
     def _valid_iface(self, iface):
         if not IFNAME_RE.match(iface or ""):
@@ -153,6 +159,8 @@ class Capture:
 
     def start(self, iface, flt="", mode="live", seconds=0, count=0,
               decode=False, on_stop=None):
+        if not self.running() and (self.proc or getattr(self, "_chain", [])):
+            self.stop()      # reap a half-dead pipeline instead of wedging
         with self.lock:
             if self.running():
                 raise RuntimeError("a capture is already running — stop it first")
@@ -237,14 +245,31 @@ class Capture:
                 self.lines.append({"n": self.seq, "t": line})
 
     def stop(self):
-        with self.lock:
-            for p in ([self.proc] + list(getattr(self, "_chain", []))):
-                if p and p.poll() is None:
+        """Kill the pipeline. Deliberately does NOT hold self.lock while
+        waiting on processes: _pump holds that lock for every line it
+        appends, so waiting under it deadlocks a busy capture — which is
+        exactly what a timeout fires into. Only the small bookkeeping at
+        the end is locked."""
+        procs = [self.proc] + list(getattr(self, "_chain", []))
+        # head of the pipeline first, so the rest see EOF and drain
+        for p in reversed([p for p in procs if p]):
+            if p.poll() is None:
+                try:
                     p.terminate()
-                    try:
-                        p.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        p.kill()
+                except OSError:
+                    pass
+        for p in procs:
+            if not p:
+                continue
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    p.kill()
+                    p.wait(timeout=2)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        with self.lock:
             self._chain = []
             done = dict(self.meta)
             cb = getattr(self, "on_stop", None)
