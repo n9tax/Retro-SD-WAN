@@ -2404,10 +2404,12 @@ $("#cape-start").addEventListener("click", (e) =>
       return toast("remote capture failed", true);
     }
     $("#cape-out").textContent =
+      (r.warning ? "⚠ " + r.warning + "\n\n" : "") +
       `mirroring ${$("#cape-src").value} → ${r.dest_ip} (erspan)\n` +
       r.commands.join("\n") +
       `\n\nthe switch session is removed automatically when the capture stops`;
-    toast("remote capture running — packets appear above");
+    toast(r.warning ? "started — but see the warning" : "remote capture running",
+          !!r.warning);
     startCapPoll();
   })
 );

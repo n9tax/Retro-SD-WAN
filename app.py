@@ -803,11 +803,35 @@ def api_capture_remote():
     if body.get("preview"):
         return jsonify({"ok": True, "commands": cmds, "dest_ip": dest_ip,
                         "origin_ip": origin_ip})
-    results, errors = sess.apply_config(cmds)
+    # clear any previous session on its own: deleting a session that isn't
+    # there prints a notice apply_config counts as an error, which used to
+    # trip the failure path below and delete the mirror we just built
+    sess.apply_config(capmod.erspan_teardown_commands())
+    results, errors = sess.apply_config(
+        [c for c in cmds if not c.startswith("no monitor session")])
     if errors:
         sess.apply_config(capmod.erspan_teardown_commands())
         return jsonify({"ok": False, "error": "switch rejected the mirror",
                         "errors": errors, "commands": cmds})
+    # prove it actually took — IOS-XE can accept every line and still drop
+    # the session, so trust the switch's own view, not the lack of errors
+    chk = sess.run(f"show monitor session {capmod.APP_ERSPAN_SESSION} "
+                   "| include Status", timeout=30)
+    if "Enabled" not in chk:
+        return jsonify({"ok": False, "commands": cmds,
+                        "error": "the switch accepted the config but the "
+                                 "session did not come up: " + chk.strip()[:120]})
+    # ERSPAN builds a GRE tunnel, which needs a routing table. A switch in
+    # pure L2 mode (ip default-gateway, no ip routing) brings the tunnel up
+    # for a few seconds and then drops it — traffic simply stops mid-capture
+    # with nothing logged against the session itself.
+    l3 = sess.run("show running-config | include ^ip routing", timeout=30)
+    warning = None
+    if "ip routing" not in l3:
+        warning = ("this switch has no 'ip routing' (it uses ip "
+                   "default-gateway), so the ERSPAN GRE tunnel will drop "
+                   "after a few seconds. Enable ip routing on the switch, "
+                   "or capture from one that routes.")
 
     def teardown():
         try:
@@ -825,7 +849,8 @@ def api_capture_remote():
         teardown()
         return jsonify({"ok": False, "error": str(e)})
     return jsonify({"ok": True, "meta": meta, "commands": cmds,
-                    "dest_ip": dest_ip, "origin_ip": origin_ip})
+                    "dest_ip": dest_ip, "origin_ip": origin_ip,
+                    "warning": warning})
 
 
 @app.route("/api/capture/start", methods=["POST"])

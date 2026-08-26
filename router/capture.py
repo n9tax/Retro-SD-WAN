@@ -13,6 +13,7 @@ grants it once to tcpdump:
 status() reports exactly this when it's missing.
 """
 import os
+import pty
 import re
 import shlex
 import shutil
@@ -112,16 +113,20 @@ def erspan_source_commands(source, direction, dest_ip, origin_ip,
                 else f" source interface {src} {d}")
     if not src.lower().startswith("vlan"):
         src_line = f" source interface {src} {d}"
+    # ORDER IS LOAD-BEARING. `no shutdown` must come AFTER the destination
+    # block is complete: issued before it, IOS-XE accepts every line
+    # without error, reports "Admin Enabled" — and then silently discards
+    # the whole session moments later, mirroring nothing. Cost an evening.
     return [
         f"no monitor session {sid}",
         f"monitor session {sid} type erspan-source",
         src_line,
-        " no shutdown",
         " destination",
         f"  erspan-id {int(erspan_id)}",
         f"  ip address {dest_ip}",
         f"  origin ip address {origin_ip}",
         "  exit",
+        " no shutdown",
         " exit",
     ]
 
@@ -222,22 +227,39 @@ class Capture:
         if not ts:
             raise RuntimeError("tshark (wireshark-cli) is needed to decode ERSPAN")
         pcap = os.path.join(self.out_dir, "capture.pcap")
-        # tcpdump: raw GRE to stdout (-w -) and, teed, to the pcap file
+        # Two independent readers of the same NIC rather than a pipeline:
+        #   tcpdump  -> the .pcap file (for Wireshark)
+        #   tshark   -> live decoded lines
+        # Piping tcpdump into tshark looks tidier but tshark block-buffers
+        # a pipe (~4KB) no matter what stdbuf says, so the live view froze
+        # while the file kept growing. Reading the wire twice costs a
+        # little CPU and keeps both outputs immediate.
+        # tcpdump owns the wire (it has CAP_NET_RAW; tshark's dumpcap
+        # usually doesn't), writes the pcap, and pipes the same stream to
+        # tshark for decoding. tshark's stdout is a PTY, not a pipe:
+        # given a pipe it block-buffers ~4KB regardless of -l or stdbuf,
+        # which froze the live view while the file kept growing.
         dump = subprocess.Popen(
-            [td, "-i", iface, "-n", "-U", "-w", "-"] + bpf,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        tee = subprocess.Popen(["tee", pcap], stdin=dump.stdout,
-                               stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
-        dump.stdout.close()
-        # tshark reads the stream and prints one line per INNER packet
-        shark = subprocess.Popen(
-            [ts, "-r", "-", "-l", "-n", "-Y", "erspan or gre"],
-            stdin=tee.stdout, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, bufsize=1)
-        tee.stdout.close()
+            [td, "-i", iface, "-n", "-U", "-w", pcap] + bpf,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # tshark decodes the ERSPAN payload (tcpdump only sees the GRE
+        # wrapper), but it block-buffers a pipe no matter what — -l, stdbuf
+        # and even a pty all failed to make it stream. So don't stream it:
+        # re-read the growing pcap in short passes and emit only packets we
+        # haven't shown yet. Decode lag is one pass, not one 4KB block.
+        script = (
+            f'n=0; while :; do '
+            f'  m=$("{ts}" -r "{pcap}" -n -Y "erspan or gre" 2>/dev/null '
+            f'      | tail -n +$((n+1))); '
+            f'  if [ -n "$m" ]; then printf "%s\\n" "$m"; '
+            f'     n=$((n + $(printf "%s\\n" "$m" | wc -l))); fi; '
+            f'  sleep 1; done')
+        shark = subprocess.Popen(["sh", "-c", script],
+                                 stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL,
+                                 text=True, bufsize=1)
         self.proc = shark
-        self._chain = [dump, tee]
+        self._chain = [dump]
         self.meta = {"iface": iface, "filter": flt, "mode": "erspan",
                      "started": time.time(), "pcap": pcap,
                      "args": f"{td} -i {iface} … | tshark (ERSPAN decode)"}
