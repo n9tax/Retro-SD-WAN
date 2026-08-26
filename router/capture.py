@@ -141,6 +141,14 @@ class Capture:
         self.lines = deque(maxlen=4000)
         self.seq = 0
         self.meta = {}          # iface, filter, mode, started, pcap
+        self._chain = []
+        self.on_stop = None
+        # Bumped on every start. A timeout timer captures the generation it
+        # was created for and does nothing if a newer capture has begun —
+        # otherwise a late timer from a previous run tears down the mirror
+        # session of the capture you just started.
+        self.gen = 0
+        self._timer = None
 
     def running(self):
         """The capture is only alive if EVERY stage is. In ERSPAN mode the
@@ -161,6 +169,8 @@ class Capture:
               decode=False, on_stop=None):
         if not self.running() and (self.proc or getattr(self, "_chain", [])):
             self.stop()      # reap a half-dead pipeline instead of wedging
+        self.gen += 1
+        gen = self.gen
         with self.lock:
             if self.running():
                 raise RuntimeError("a capture is already running — stop it first")
@@ -174,7 +184,7 @@ class Capture:
             self.on_stop = on_stop      # called once when capture ends
             pcap = None
             if decode:
-                return self._start_decoded(td, iface, flt, bpf, seconds)
+                return self._start_decoded(td, iface, flt, bpf, seconds, gen)
             if mode == "pcap":
                 pcap = os.path.join(self.out_dir, "capture.pcap")
                 # -w file, packet-buffered; bound by count or a watchdog timer
@@ -197,10 +207,13 @@ class Capture:
             self.reader = threading.Thread(target=self._pump, daemon=True)
             self.reader.start()
             if seconds:
-                threading.Timer(min(int(seconds), 3600), self.stop).start()
+                self._timer = threading.Timer(
+                    min(int(seconds), 3600), self._expire, args=(gen,))
+                self._timer.daemon = True
+                self._timer.start()
         return dict(self.meta)
 
-    def _start_decoded(self, td, iface, flt, bpf, seconds):
+    def _start_decoded(self, td, iface, flt, bpf, seconds, gen=None):
         """ERSPAN mode: tcpdump writes the GRE-wrapped stream to a pcap AND
         pipes it to tshark, which peels off the ERSPAN/GRE headers and
         prints the INNER packets. Wireshark opens the same pcap and does
@@ -231,7 +244,11 @@ class Capture:
         self.reader = threading.Thread(target=self._pump, daemon=True)
         self.reader.start()
         if seconds:
-            threading.Timer(min(int(seconds), 3600), self.stop).start()
+            self._timer = threading.Timer(
+                min(int(seconds), 3600), self._expire,
+                args=(gen if gen is not None else self.gen,))
+            self._timer.daemon = True
+            self._timer.start()
         return dict(self.meta)
 
     def _pump(self):
@@ -244,12 +261,22 @@ class Capture:
                 self.seq += 1
                 self.lines.append({"n": self.seq, "t": line})
 
-    def stop(self):
+    def _expire(self, gen):
+        """Timeout handler: only stops the capture it was created for."""
+        if gen == self.gen:
+            self.stop()
+
+    def stop(self, gen=None):
         """Kill the pipeline. Deliberately does NOT hold self.lock while
         waiting on processes: _pump holds that lock for every line it
         appends, so waiting under it deadlocks a busy capture — which is
         exactly what a timeout fires into. Only the small bookkeeping at
         the end is locked."""
+        if gen is not None and gen != self.gen:
+            return dict(self.meta)     # stale caller, not our capture
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
         procs = [self.proc] + list(getattr(self, "_chain", []))
         # head of the pipeline first, so the rest see EOF and drain
         for p in reversed([p for p in procs if p]):
