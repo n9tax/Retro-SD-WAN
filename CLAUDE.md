@@ -149,3 +149,24 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   pattern: import router modules, feed canned `show` output, assert
   generated commands. Test IOS syntax on the real router before baking
   commands into generators.
+
+## Remote packet capture (ERSPAN) — router/capture.py, Capture tab
+- Mirror any port/VLAN on a Catalyst to this PC over the routed network,
+  no cable moves. App owns `monitor session 66`, rebuilt per run, torn
+  down automatically on stop/timeout.
+- ORDER IS LOAD-BEARING: `no shutdown` must come AFTER the destination
+  block. Before it, IOS-XE accepts every line, says "Admin Enabled", then
+  silently discards the session.
+- ERSPAN builds a GRE tunnel, so the switch NEEDS `ip routing`. A pure-L2
+  switch (`ip default-gateway`) sends for ~9s then the tunnel drops —
+  visible only as `%LINEPROTO-5-UPDOWN: Interface Tunnel1 ... down`.
+  ISP-SW-01 now has `ip routing` + `ip route 0.0.0.0 0.0.0.0 172.24.9.1`
+  (BOTH are required: enabling routing makes IOS ignore ip
+  default-gateway, which cost us management access until the static
+  default was added at the console).
+- Local capture needs CAP_NET_RAW on tcpdump:
+  `sudo setcap cap_net_raw,cap_net_admin+eip $(command -v tcpdump)`.
+  tshark can't capture here (dumpcap is root:wireshark 750) but decodes
+  fine, so tcpdump owns the wire and tshark decodes the pcap.
+- tshark block-buffers a pipe regardless of -l/stdbuf/pty; the live view
+  re-reads the growing pcap in 1s passes instead of streaming.
