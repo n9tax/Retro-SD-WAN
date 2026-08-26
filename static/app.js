@@ -2152,7 +2152,158 @@ function nextOspfPid() {
   return pid;
 }
 
+// ---------- routing: table, static, eigrp, rip, bgp ----------
+let BGP_NBRS = [];      // staged neighbour edits for the BGP panel
+
+async function loadRoutingTable() {
+  const d = await api("/api/routing/table?proto=" + $("#rt-filter").value);
+  $("#rt-out").textContent = d.route_table || "—";
+  $("#rt-protocols").textContent = d.protocols || "—";
+}
+$("#rt-refresh").addEventListener("click", (e) => busy(e.target, loadRoutingTable));
+$("#rt-filter").addEventListener("change", () => loadRoutingTable().catch(() => {}));
+
+function renderStatics(routes) {
+  $("#static-table tbody").innerHTML = routes.map((r, i) => `<tr>
+    <td class="mono">${r.network}</td><td class="mono">${r.mask}</td>
+    <td>${r.interface || ""}</td><td class="mono">${r.next_hop || ""}</td>
+    <td>${r.distance || 1}</td><td>${r.name || ""}</td>
+    <td><button class="small danger" data-srdel="${i}">del</button></td>
+  </tr>`).join("") || `<tr><td colspan="7">no static routes</td></tr>`;
+  $$("#static-table [data-srdel]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      const r = routes[Number(b.dataset.srdel)];
+      if (!confirm(`Remove static route ${r.network} ${r.mask}?\n\n${r.raw}`)) return;
+      const res = await api("/api/routing/static",
+        { body: { routes: [{ ...r, delete: true }] } });
+      toast(res.errors?.length ? "delete failed" : "route removed", !!res.errors?.length);
+      await loadRouting();
+    })));
+}
+$("#sr-add").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const route = {
+      network: $("#sr-net").value.trim(), mask: $("#sr-mask").value.trim(),
+      interface: $("#sr-iface").value.trim(), next_hop: $("#sr-nh").value.trim(),
+      distance: Number($("#sr-ad").value) || undefined,
+      name: $("#sr-name").value.trim() || undefined,
+    };
+    const r = await api("/api/routing/static", { body: { routes: [route] } });
+    $("#sr-out").hidden = false;
+    $("#sr-out").textContent = r.commands.join("\n") +
+      (r.errors?.length ? "\n\nERRORS:\n" + r.errors.map((x) => x.output).join("\n") : "\n\n✓ applied");
+    if (!r.errors?.length) {
+      ["#sr-net", "#sr-mask", "#sr-iface", "#sr-nh", "#sr-ad", "#sr-name"]
+        .forEach((s) => ($(s).value = ""));
+      await loadRouting();
+    }
+  })
+);
+
+function protoBody(kind, del) {
+  const lines = (sel) => $(sel).value.split("\n").map((s) => s.trim()).filter(Boolean);
+  if (kind === "eigrp") return {
+    asn: $("#eig-asn").value.trim(), delete: del,
+    router_id: $("#eig-rid").value.trim(),
+    no_auto_summary: $("#eig-noauto").checked,
+    networks: lines("#eig-nets"), redistribute: lines("#eig-redist") };
+  if (kind === "rip") return {
+    delete: del, version: $("#rip-ver").value,
+    no_auto_summary: $("#rip-noauto").checked,
+    networks: lines("#rip-nets"), redistribute: lines("#rip-redist") };
+  return {
+    asn: $("#bgp-asn").value.trim(), delete: del,
+    router_id: $("#bgp-rid").value.trim(), neighbors: BGP_NBRS,
+    networks: lines("#bgp-nets"), redistribute: lines("#bgp-redist") };
+}
+function wireProto(kind, prefix) {
+  const out = `#${prefix}-out`;
+  $(`#${prefix}-preview`).addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const r = await api(`/api/routing/${kind}`, { body: { ...protoBody(kind, false), preview: true } });
+      $(out).hidden = false;
+      $(out).textContent = (r.warnings?.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "")
+        + (r.commands.join("\n") || "(no changes)");
+    }));
+  $(`#${prefix}-apply`).addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      const r = await api(`/api/routing/${kind}`, { body: protoBody(kind, false) });
+      $(out).hidden = false;
+      $(out).textContent = r.commands.join("\n") + "\n\n" +
+        (r.errors?.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+                          : "✓ applied");
+      toast(r.errors?.length ? "applied with errors" : kind.toUpperCase() + " applied", !!r.errors?.length);
+      await loadRouting();
+    }));
+  $(`#${prefix}-delete`).addEventListener("click", (e) =>
+    busy(e.target, async () => {
+      if (!confirm(`Delete the ${kind.toUpperCase()} process entirely?`)) return;
+      const r = await api(`/api/routing/${kind}`, { body: protoBody(kind, true) });
+      toast(r.errors?.length ? "delete failed" : kind.toUpperCase() + " removed", !!r.errors?.length);
+      await loadRouting();
+    }));
+}
+wireProto("eigrp", "eig");
+wireProto("rip", "rip");
+wireProto("bgp", "bgp");
+
+function renderBgpNbrs() {
+  $("#bgp-nbr-table tbody").innerHTML = BGP_NBRS.filter((n) => !n.delete)
+    .map((n, i) => `<tr>
+      <td class="mono">${n.ip}</td><td>${n.remote_as}</td><td>${n.description || ""}</td>
+      <td><button class="small danger" data-bgpdel="${n.ip}">remove</button></td>
+    </tr>`).join("") || `<tr><td colspan="4">no neighbours</td></tr>`;
+  $$("#bgp-nbr-table [data-bgpdel]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const nb = BGP_NBRS.find((x) => x.ip === b.dataset.bgpdel);
+      if (nb) nb.delete = true;      // applied on the next Apply
+      renderBgpNbrs();
+      toast("neighbour staged for removal — hit Apply BGP");
+    }));
+}
+$("#bgp-nadd").addEventListener("click", () => {
+  const ip = $("#bgp-nip").value.trim(), as = $("#bgp-nas").value.trim();
+  if (!ip || !as) return toast("neighbour needs an IP and remote AS", true);
+  BGP_NBRS.push({ ip, remote_as: as, description: $("#bgp-ndesc").value.trim() });
+  ["#bgp-nip", "#bgp-nas", "#bgp-ndesc"].forEach((s) => ($(s).value = ""));
+  renderBgpNbrs();
+});
+
+async function loadRouting() {
+  const d = await api("/api/routing");
+  renderStatics(d.static_routes || []);
+  const eig = (d.eigrp || [])[0];
+  $("#eigrp-badge").textContent = eig ? `AS ${eig.asn} configured` : "not configured";
+  if (eig) {
+    $("#eig-asn").value = eig.asn;
+    $("#eig-rid").value = eig.eigrp_router_id || "";
+    $("#eig-noauto").checked = eig.no_auto_summary;
+    $("#eig-nets").value = eig.networks.join("\n");
+    $("#eig-redist").value = eig.redistribute.join("\n");
+  }
+  const rip = d.rip;
+  $("#rip-badge").textContent = rip ? "configured" : "not configured";
+  if (rip) {
+    $("#rip-ver").value = rip.version || "";
+    $("#rip-noauto").checked = rip.no_auto_summary;
+    $("#rip-nets").value = rip.networks.join("\n");
+    $("#rip-redist").value = rip.redistribute.join("\n");
+  }
+  const bgp = d.bgp;
+  $("#bgp-badge").textContent = bgp ? `AS ${bgp.asn} configured` : "not configured";
+  if (bgp) {
+    $("#bgp-asn").value = bgp.asn;
+    $("#bgp-rid").value = bgp.router_id || "";
+    BGP_NBRS = bgp.neighbors.map((n) => ({ ...n }));
+    $("#bgp-nets").value = bgp.networks.join("\n");
+    $("#bgp-redist").value = bgp.redistribute.join("\n");
+  }
+  renderBgpNbrs();
+  loadRoutingTable().catch(() => {});
+}
+
 async function loadOspf() {
+  loadRouting().catch((e) => toast(e.message, true));
   const d = await api("/api/ospf");
   OSPF_PROCS = d.processes;
   OSPF_IFACES = d.interfaces;

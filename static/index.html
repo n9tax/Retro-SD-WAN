@@ -27,7 +27,7 @@
   <button data-tab="dashboard" data-roles="router,switch" class="active">Dashboard</button>
   <button data-tab="t1" data-roles="router">T1 / PRI</button>
   <button data-tab="ethernet" data-roles="router">Ethernet</button>
-  <button data-tab="ospf" data-roles="router">OSPF</button>
+  <button data-tab="ospf" data-roles="router">Routing</button>
   <button data-tab="routing" data-roles="router">Call Routing</button>
   <button data-tab="phones" data-roles="router">Phones</button>
   <button data-tab="ports" data-roles="router">Voice Ports</button>
@@ -246,6 +246,44 @@
 
   <section id="tab-ospf" class="tab">
     <div class="panel">
+      <h2>Routing table
+        <span class="right">
+          <select id="rt-filter" class="mono">
+            <option value="">all routes</option>
+            <option value="static">static</option>
+            <option value="connected">connected</option>
+            <option value="ospf">ospf</option>
+            <option value="eigrp">eigrp</option>
+            <option value="rip">rip</option>
+            <option value="bgp">bgp</option>
+          </select>
+          <button id="rt-refresh" class="small">&#8635;</button>
+        </span>
+      </h2>
+      <pre id="rt-out" class="mono-block tall">&mdash;</pre>
+      <details><summary class="hint">show ip protocols</summary>
+        <pre id="rt-protocols" class="mono-block">&mdash;</pre></details>
+    </div>
+
+    <div class="panel">
+      <h2>Static routes</h2>
+      <table id="static-table">
+        <thead><tr><th>Network</th><th>Mask</th><th>Interface</th><th>Next hop</th><th>AD</th><th>Name</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="form-row">
+        <label>Network <input id="sr-net" placeholder="10.5.0.0" style="width:9em"></label>
+        <label>Mask <input id="sr-mask" placeholder="255.255.0.0" style="width:9em"></label>
+        <label>Interface <input id="sr-iface" placeholder="(optional)" style="width:9em"></label>
+        <label>Next hop <input id="sr-nh" placeholder="10.1.1.1" style="width:9em"></label>
+        <label>AD <input id="sr-ad" type="number" min="1" max="255" placeholder="1" style="width:4em"></label>
+        <label>Name <input id="sr-name" placeholder="(optional)" style="width:8em"></label>
+        <button id="sr-add" class="accent small">Add route</button>
+      </div>
+      <pre id="sr-out" class="mono-block" hidden></pre>
+    </div>
+
+    <div class="panel">
       <h2>OSPF process
         <span class="right">
           <select id="ospf-proc-select"></select>
@@ -289,6 +327,77 @@
     <div class="panel">
       <h2>Live status <button id="ospf-status-btn" class="small">Refresh</button></h2>
       <pre id="ospf-status-out" class="mono-block tall">&mdash;</pre>
+    </div>
+
+    <div class="panel">
+      <h2>EIGRP <span id="eigrp-badge" class="hint" style="margin:0"></span></h2>
+      <div class="form-row">
+        <label>AS number <input id="eig-asn" type="number" min="1" max="65535" style="width:7em"></label>
+        <label>Router-id <input id="eig-rid" placeholder="(optional)" style="width:9em"></label>
+        <label class="checkbox"><input id="eig-noauto" type="checkbox" checked> no auto-summary</label>
+      </div>
+      <div class="form-row">
+        <label style="flex:1">Networks (one per line: <span class="mono">10.0.0.0 0.0.0.255</span>)
+          <textarea id="eig-nets" rows="3" class="mono" style="width:100%"></textarea></label>
+        <label style="flex:1">Redistribute (e.g. <span class="mono">static</span>, <span class="mono">connected</span>)
+          <textarea id="eig-redist" rows="3" class="mono" style="width:100%"></textarea></label>
+      </div>
+      <div class="btn-row">
+        <button id="eig-preview" class="small">Preview</button>
+        <button id="eig-apply" class="accent small">Apply EIGRP</button>
+        <button id="eig-delete" class="small danger">Delete process</button>
+      </div>
+      <pre id="eig-out" class="mono-block" hidden></pre>
+    </div>
+
+    <div class="panel">
+      <h2>RIP <span id="rip-badge" class="hint" style="margin:0"></span></h2>
+      <div class="form-row">
+        <label>Version <select id="rip-ver"><option value="">(default)</option><option>2</option><option>1</option></select></label>
+        <label class="checkbox"><input id="rip-noauto" type="checkbox" checked> no auto-summary</label>
+      </div>
+      <div class="form-row">
+        <label style="flex:1">Networks (classful, one per line: <span class="mono">10.0.0.0</span>)
+          <textarea id="rip-nets" rows="3" class="mono" style="width:100%"></textarea></label>
+        <label style="flex:1">Redistribute
+          <textarea id="rip-redist" rows="3" class="mono" style="width:100%"></textarea></label>
+      </div>
+      <div class="btn-row">
+        <button id="rip-preview" class="small">Preview</button>
+        <button id="rip-apply" class="accent small">Apply RIP</button>
+        <button id="rip-delete" class="small danger">Delete RIP</button>
+      </div>
+      <pre id="rip-out" class="mono-block" hidden></pre>
+    </div>
+
+    <div class="panel">
+      <h2>BGP <span id="bgp-badge" class="hint" style="margin:0"></span></h2>
+      <div class="form-row">
+        <label>AS number <input id="bgp-asn" type="number" min="1" style="width:8em"></label>
+        <label>Router-id <input id="bgp-rid" placeholder="(optional)" style="width:9em"></label>
+      </div>
+      <table id="bgp-nbr-table">
+        <thead><tr><th>Neighbor</th><th>Remote AS</th><th>Description</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="form-row">
+        <label>Neighbor IP <input id="bgp-nip" placeholder="10.1.2.1" style="width:9em"></label>
+        <label>Remote AS <input id="bgp-nas" type="number" style="width:7em"></label>
+        <label>Description <input id="bgp-ndesc" style="width:11em"></label>
+        <button id="bgp-nadd" class="small">Add neighbor</button>
+      </div>
+      <div class="form-row">
+        <label style="flex:1">Advertise networks (<span class="mono">172.24.9.0 mask 255.255.255.0</span>)
+          <textarea id="bgp-nets" rows="2" class="mono" style="width:100%"></textarea></label>
+        <label style="flex:1">Redistribute
+          <textarea id="bgp-redist" rows="2" class="mono" style="width:100%"></textarea></label>
+      </div>
+      <div class="btn-row">
+        <button id="bgp-preview" class="small">Preview</button>
+        <button id="bgp-apply" class="accent small">Apply BGP</button>
+        <button id="bgp-delete" class="small danger">Delete process</button>
+      </div>
+      <pre id="bgp-out" class="mono-block" hidden></pre>
     </div>
   </section>
 

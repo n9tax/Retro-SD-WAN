@@ -62,6 +62,10 @@ def parse_running_config(text):
         "interfaces": [],
         "trunk_groups": [],
         "ospf": [],
+        "static_routes": [],
+        "eigrp": [],
+        "rip": None,
+        "bgp": None,
         "voice_register_global": None,
         "voice_register_dns": [],
         "voice_register_pools": [],
@@ -71,6 +75,34 @@ def parse_running_config(text):
         "tftp_server_files": [],
         "raw": text,
     }
+
+    # static routes are single lines, not blocks — scan the raw text
+    for line in text.splitlines():
+        m = re.match(r"^ip route (?:vrf \S+ )?(\d+\.\d+\.\d+\.\d+) "
+                     r"(\d+\.\d+\.\d+\.\d+) (\S+)(?:\s+(\S+))?(.*)$", line)
+        if m:
+            net, mask, nh1, nh2, rest = m.groups()
+            # next hop can be "IP", "Iface", or "Iface IP"
+            iface = nexthop = None
+            if re.match(r"^\d+\.\d+\.\d+\.\d+$", nh1):
+                nexthop = nh1
+                if nh2:              # tokens after the IP are distance/name
+                    rest = " " + nh2 + rest
+            else:
+                iface = nh1
+                if nh2 and re.match(r"^\d+\.\d+\.\d+\.\d+$", nh2):
+                    nexthop = nh2
+                elif nh2:
+                    rest = " " + nh2 + rest
+            dm = re.search(r"(?:^|\s)(\d{1,3})(?=\s|$)", rest or "")
+            nm = re.search(r"name (\S+)", rest or "")
+            model["static_routes"].append({
+                "network": net, "mask": mask, "interface": iface,
+                "next_hop": nexthop,
+                "distance": int(dm.group(1)) if dm else None,
+                "name": nm.group(1) if nm else None,
+                "permanent": "permanent" in (rest or ""),
+                "raw": line.strip()})
 
     for header, children in _blocks(text):
         if header.startswith("hostname "):
@@ -241,6 +273,65 @@ def parse_running_config(text):
                     proc["default_information"] = \
                         c[len("default-information originate"):].strip()
             model["ospf"].append(proc)
+
+        elif header.startswith("router eigrp "):
+            proc = {"asn": header.split()[2], "networks": [],
+                    "no_auto_summary": False, "redistribute": [],
+                    "passive_interfaces": [], "eigrp_router_id": None,
+                    "raw_lines": children}
+            for c in children:
+                if c.startswith("network "):
+                    proc["networks"].append(c.split(None, 1)[1])
+                elif c == "no auto-summary":
+                    proc["no_auto_summary"] = True
+                elif c.startswith("redistribute "):
+                    proc["redistribute"].append(c.split(None, 1)[1])
+                elif c.startswith("passive-interface "):
+                    proc["passive_interfaces"].append(c.split(None, 1)[1])
+                elif c.startswith("eigrp router-id "):
+                    proc["eigrp_router_id"] = c.split()[-1]
+            model["eigrp"].append(proc)
+
+        elif header.startswith("router rip"):
+            proc = {"version": None, "networks": [], "no_auto_summary": False,
+                    "redistribute": [], "passive_interfaces": [],
+                    "raw_lines": children}
+            for c in children:
+                if c.startswith("version "):
+                    proc["version"] = c.split()[1]
+                elif c.startswith("network "):
+                    proc["networks"].append(c.split(None, 1)[1])
+                elif c == "no auto-summary":
+                    proc["no_auto_summary"] = True
+                elif c.startswith("redistribute "):
+                    proc["redistribute"].append(c.split(None, 1)[1])
+                elif c.startswith("passive-interface "):
+                    proc["passive_interfaces"].append(c.split(None, 1)[1])
+            model["rip"] = proc
+
+        elif header.startswith("router bgp "):
+            proc = {"asn": header.split()[2], "router_id": None,
+                    "neighbors": [], "networks": [], "redistribute": [],
+                    "raw_lines": children}
+            for c in children:
+                m = re.match(r"neighbor (\S+) remote-as (\d+)", c)
+                if m:
+                    proc["neighbors"].append(
+                        {"ip": m.group(1), "remote_as": m.group(2),
+                         "description": None})
+                    continue
+                m = re.match(r"neighbor (\S+) description (.+)", c)
+                if m:
+                    for nb in proc["neighbors"]:
+                        if nb["ip"] == m.group(1):
+                            nb["description"] = m.group(2)
+                elif c.startswith("bgp router-id "):
+                    proc["router_id"] = c.split()[-1]
+                elif c.startswith("network "):
+                    proc["networks"].append(c.split(None, 1)[1])
+                elif c.startswith("redistribute "):
+                    proc["redistribute"].append(c.split(None, 1)[1])
+            model["bgp"] = proc
 
         elif header.startswith("interface "):
             name = header.split(None, 1)[1]

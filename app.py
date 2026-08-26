@@ -36,6 +36,7 @@ from router import dialplan as dialplanmod
 from router import ivr as ivrmod
 from router import pathtrace as pathmod
 from router import capture as capmod
+from router import routing as routingmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -514,6 +515,88 @@ def api_ospf_status():
         "interfaces": sess.run("show ip ospf interface brief", timeout=60),
         "routes": sess.run("show ip route ospf", timeout=60),
     })
+
+
+# ---------------- unified routing (static / EIGRP / RIP / BGP) ----------
+
+@app.route("/api/routing")
+def api_routing():
+    """Everything the Routing tab needs: parsed config for every protocol
+    plus the interface list."""
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    ifnames = [i["name"] for i in parsed["interfaces"]
+               if not i["name"].startswith(("Async", "Group-Async"))]
+    return jsonify({
+        "static_routes": parsed.get("static_routes", []),
+        "ospf": parsed.get("ospf", []),
+        "eigrp": parsed.get("eigrp", []),
+        "rip": parsed.get("rip"),
+        "bgp": parsed.get("bgp"),
+        "interfaces": ifnames,
+    })
+
+
+@app.route("/api/routing/table")
+def api_routing_table():
+    """The live routing table and protocol summary — pure display."""
+    dev = req_device("router")
+    sess = hub.session(dev)
+    proto = request.values.get("proto", "")
+    cmd = "show ip route"
+    if proto in ("ospf", "eigrp", "rip", "bgp", "static", "connected"):
+        cmd = f"show ip route {proto}"
+    return jsonify({
+        "route_table": sess.run(cmd, timeout=90),
+        "protocols": sess.run("show ip protocols", timeout=60),
+    })
+
+
+@app.route("/api/routing/static", methods=["POST"])
+def api_routing_static():
+    dev = req_device("router")
+    body = request.json or {}
+    routes = body.get("routes") or [body.get("route", {})]
+    cmds = [routingmod.static_route_command(r, delete=bool(r.get("delete")))
+            for r in routes if r]
+    if body.get("preview"):
+        return jsonify({"commands": cmds})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds,
+                    "results": results, "errors": errors})
+
+
+def _proto_apply(dev, kind, desired, gen):
+    parsed = parsed_or_refresh(dev)
+    if kind == "eigrp":
+        cur = next((p for p in parsed["eigrp"]
+                    if str(p["asn"]) == str(desired.get("asn"))), None)
+    elif kind == "rip":
+        cur = parsed.get("rip")
+    else:  # bgp
+        cur = parsed.get("bgp")
+        if cur and str(cur.get("asn")) != str(desired.get("asn")):
+            cur = None
+    return gen(cur, desired)
+
+
+@app.route("/api/routing/<kind>", methods=["POST"])
+def api_routing_proto(kind):
+    gens = {"eigrp": routingmod.generate_eigrp_commands,
+            "rip": routingmod.generate_rip_commands,
+            "bgp": routingmod.generate_bgp_commands}
+    if kind not in gens:
+        return api_error(f"unknown protocol {kind!r}", 404)
+    dev = req_device("router")
+    body = request.json or {}
+    cmds, warnings = _proto_apply(dev, kind, body, gens[kind])
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
 
 
 # ---------------- switch ports / PoE / VLANs ----------------
