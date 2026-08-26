@@ -37,7 +37,7 @@
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
   <button data-tab="ufnets" data-roles="unifi">Networks &amp; WiFi</button>
   <button data-tab="uffw" data-roles="unifi">Firewall</button>
-  <button data-tab="capture" data-roles="unifi">Capture</button>
+  <button data-tab="capture" data-roles="unifi,switch,router">Capture</button>
   <button data-tab="security" data-roles="router,switch">Security</button>
   <button data-tab="switch" data-roles="switch">Switch Ports</button>
   <button data-tab="billing" data-roles="router">Billing</button>
@@ -735,6 +735,25 @@
       </div>
       <div id="cap-status" class="hint"></div>
       <pre id="cap-out" class="mono-block" style="max-height:460px;overflow:auto">idle</pre>
+    </div>
+    <div class="panel">
+      <h2>Remote port capture (ERSPAN)</h2>
+      <p class="hint">Watch a port on a Catalyst you're <b>not</b> plugged into. The switch
+        GRE-encapsulates the mirrored traffic and ships it here over the routed network;
+        this app decodes it and shows the inner packets. Stopping the capture removes the
+        mirror session from the switch automatically.</p>
+      <div class="form-row">
+        <label>Switch <select id="cape-dev"></select></label>
+        <label>Watch <input id="cape-src" placeholder="Gi1/0/12 or vlan 20" style="width:11em"></label>
+        <label>Direction <select id="cape-dir">
+          <option value="both">both</option><option value="rx">rx only</option>
+          <option value="tx">tx only</option></select></label>
+        <label>Arrive on <select id="cape-iface"></select></label>
+        <label>Stop after <input id="cape-secs" type="number" min="10" max="3600" value="300" style="width:5em"> s</label>
+        <button id="cape-preview" class="small">Preview CLI</button>
+        <button id="cape-start" class="accent small">Start remote capture</button>
+      </div>
+      <pre id="cape-out" class="mono-block" hidden></pre>
     </div>
   </section>
 

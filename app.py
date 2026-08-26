@@ -759,6 +759,75 @@ def api_capture_status():
     })
 
 
+@app.route("/api/capture/remote", methods=["POST"])
+def api_capture_remote():
+    """Remote capture without walking to the gear: tell a Catalyst to
+    ERSPAN a port to this PC, then decode the GRE stream locally. Stopping
+    the capture (or a timeout) tears the switch session down too."""
+    body = request.json or {}
+    dev = body.get("device") or hub.default_id("switch")
+    source = (body.get("source") or "").strip()
+    if not re.match(r"^(?:[A-Za-z]+[\d/]+|vlan\s*\d+)$", source, re.I):
+        return jsonify({"ok": False,
+                        "error": "source must be an interface (Gi1/0/12) "
+                                 "or 'vlan 20'"})
+    iface = body.get("iface") or ""
+    seconds = min(int(body.get("seconds") or 300), 3600)
+    sess = hub.session(dev)
+    # our address as the switch sees us, and the switch's own source ip
+    # ssh sessions run over a pty and can't report a socket address, so
+    # fall back to this machine's routable LAN address (the one the switch
+    # would reach us on anyway)
+    dest_ip = body.get("dest_ip")
+    if not dest_ip and hasattr(sess.transport, "local_ip"):
+        dest_ip = sess.transport.local_ip()
+    if not dest_ip:
+        dest_ip = _lan_ip()
+    if not dest_ip:
+        return jsonify({"ok": False, "error": "can't determine this PC's IP "
+                                              "as seen by the switch"})
+    origin_ip = body.get("origin_ip")
+    if not origin_ip:
+        for line in sess.run("show ip interface brief", timeout=60).splitlines():
+            p = line.split()
+            if len(p) >= 6 and p[0].lower().startswith("vlan") \
+                    and p[1] != "unassigned":
+                origin_ip = p[1]
+                break
+    if not origin_ip:
+        return jsonify({"ok": False, "error": "switch has no routed SVI to "
+                                              "source ERSPAN from"})
+    erspan_id = int(body.get("erspan_id") or 66)
+    cmds = capmod.erspan_source_commands(
+        source, body.get("direction", "both"), dest_ip, origin_ip, erspan_id)
+    if body.get("preview"):
+        return jsonify({"ok": True, "commands": cmds, "dest_ip": dest_ip,
+                        "origin_ip": origin_ip})
+    results, errors = sess.apply_config(cmds)
+    if errors:
+        sess.apply_config(capmod.erspan_teardown_commands())
+        return jsonify({"ok": False, "error": "switch rejected the mirror",
+                        "errors": errors, "commands": cmds})
+
+    def teardown():
+        try:
+            hub.session(dev).apply_config(capmod.erspan_teardown_commands())
+        except Exception:
+            pass
+
+    try:
+        # only GRE from the switch matters; user filters apply to the inner
+        # packets at decode time
+        meta = _capture.start(iface, flt=f"proto gre and src host {origin_ip}",
+                              mode="erspan", seconds=seconds, decode=True,
+                              on_stop=teardown)
+    except Exception as e:
+        teardown()
+        return jsonify({"ok": False, "error": str(e)})
+    return jsonify({"ok": True, "meta": meta, "commands": cmds,
+                    "dest_ip": dest_ip, "origin_ip": origin_ip})
+
+
 @app.route("/api/capture/start", methods=["POST"])
 def api_capture_start():
     body = request.json or {}

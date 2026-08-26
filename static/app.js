@@ -2363,9 +2363,54 @@ async function loadCapture() {
   $("#cap-iface").innerHTML = d.interfaces.map((i) =>
     `<option value="${i.name}">${i.name} — ${i.state}${i.virtual ? " (virtual)" : ""}</option>`).join("");
   $("#cap-start").disabled = !e.ok;
+  // remote-capture row: switches we can drive, and where GRE arrives here
+  $("#cape-dev").innerHTML = DEVICES.filter((x) => x.role === "switch")
+    .map((x) => `<option value="${x.id}">${x.name}</option>`).join("")
+    || `<option value="">no switch configured</option>`;
+  $("#cape-iface").innerHTML = d.interfaces.map((i) =>
+    `<option value="${i.name}" ${i.state === "up" && !i.virtual ? "selected" : ""}>${i.name} — ${i.state}</option>`).join("");
+  $("#cape-start").disabled = !e.ok;
   reflectCapture(d);
   if (d.running && !CAP_TIMER) startCapPoll();
 }
+function capeBody(preview) {
+  return {
+    device: $("#cape-dev").value,
+    source: $("#cape-src").value.trim(),
+    direction: $("#cape-dir").value,
+    iface: $("#cape-iface").value,
+    seconds: Number($("#cape-secs").value) || 300,
+    preview: !!preview,
+  };
+}
+$("#cape-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/capture/remote", { body: capeBody(true) });
+    $("#cape-out").hidden = false;
+    $("#cape-out").textContent = r.ok
+      ? `switch ${$("#cape-dev").value} → this PC at ${r.dest_ip}\n(sourced from ${r.origin_ip})\n\n` + r.commands.join("\n")
+      : "ERROR: " + r.error;
+  })
+);
+$("#cape-start").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    if (!$("#cape-src").value.trim()) return toast("what should I watch?", true);
+    CAP_LINES = []; CAP_CURSOR = 0; $("#cap-out").textContent = "";
+    const r = await api("/api/capture/remote", { body: capeBody(false) });
+    $("#cape-out").hidden = false;
+    if (!r.ok) {
+      $("#cape-out").textContent = "ERROR: " + r.error +
+        (r.errors ? "\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n") : "");
+      return toast("remote capture failed", true);
+    }
+    $("#cape-out").textContent =
+      `mirroring ${$("#cape-src").value} → ${r.dest_ip} (erspan)\n` +
+      r.commands.join("\n") +
+      `\n\nthe switch session is removed automatically when the capture stops`;
+    toast("remote capture running — packets appear above");
+    startCapPoll();
+  })
+);
 function reflectCapture(d) {
   const running = d.running;
   $("#cap-stop").disabled = !running;

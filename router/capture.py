@@ -96,6 +96,40 @@ def _bpf_args(flt):
     return toks
 
 
+APP_ERSPAN_SESSION = 66   # the session id the app owns on any switch
+
+
+def erspan_source_commands(source, direction, dest_ip, origin_ip,
+                           erspan_id, sid=APP_ERSPAN_SESSION):
+    """IOS-XE ERSPAN source session: mirror `source` (an interface like
+    Gi1/0/12, or 'vlan 20') and GRE-encapsulate it to dest_ip. `no
+    shutdown` lives at session level, not under destination (learned the
+    hard way). Rebuilt from scratch each time so the source can change."""
+    d = {"rx": "rx", "tx": "tx", "both": "both"}.get(direction, "both")
+    src = source.strip()
+    src_line = (f" source vlan {src.split()[-1]}"
+                if src.lower().startswith("vlan")
+                else f" source interface {src} {d}")
+    if not src.lower().startswith("vlan"):
+        src_line = f" source interface {src} {d}"
+    return [
+        f"no monitor session {sid}",
+        f"monitor session {sid} type erspan-source",
+        src_line,
+        " no shutdown",
+        " destination",
+        f"  erspan-id {int(erspan_id)}",
+        f"  ip address {dest_ip}",
+        f"  origin ip address {origin_ip}",
+        "  exit",
+        " exit",
+    ]
+
+
+def erspan_teardown_commands(sid=APP_ERSPAN_SESSION):
+    return [f"no monitor session {sid}"]
+
+
 class Capture:
     """One capture at a time, guarded by a lock."""
 
@@ -117,7 +151,8 @@ class Capture:
         if iface not in {i["name"] for i in list_interfaces()}:
             raise ValueError(f"no such interface {iface!r}")
 
-    def start(self, iface, flt="", mode="live", seconds=0, count=0):
+    def start(self, iface, flt="", mode="live", seconds=0, count=0,
+              decode=False, on_stop=None):
         with self.lock:
             if self.running():
                 raise RuntimeError("a capture is already running — stop it first")
@@ -128,7 +163,10 @@ class Capture:
             bpf = _bpf_args(flt)
             self.lines.clear()
             self.seq = 0
+            self.on_stop = on_stop      # called once when capture ends
             pcap = None
+            if decode:
+                return self._start_decoded(td, iface, flt, bpf, seconds)
             if mode == "pcap":
                 pcap = os.path.join(self.out_dir, "capture.pcap")
                 # -w file, packet-buffered; bound by count or a watchdog timer
@@ -154,6 +192,40 @@ class Capture:
                 threading.Timer(min(int(seconds), 3600), self.stop).start()
         return dict(self.meta)
 
+    def _start_decoded(self, td, iface, flt, bpf, seconds):
+        """ERSPAN mode: tcpdump writes the GRE-wrapped stream to a pcap AND
+        pipes it to tshark, which peels off the ERSPAN/GRE headers and
+        prints the INNER packets. Wireshark opens the same pcap and does
+        the same decode, so the download stays useful."""
+        ts = shutil.which("tshark")
+        if not ts:
+            raise RuntimeError("tshark (wireshark-cli) is needed to decode ERSPAN")
+        pcap = os.path.join(self.out_dir, "capture.pcap")
+        # tcpdump: raw GRE to stdout (-w -) and, teed, to the pcap file
+        dump = subprocess.Popen(
+            [td, "-i", iface, "-n", "-U", "-w", "-"] + bpf,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        tee = subprocess.Popen(["tee", pcap], stdin=dump.stdout,
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+        dump.stdout.close()
+        # tshark reads the stream and prints one line per INNER packet
+        shark = subprocess.Popen(
+            [ts, "-r", "-", "-l", "-n", "-Y", "erspan or gre"],
+            stdin=tee.stdout, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, bufsize=1)
+        tee.stdout.close()
+        self.proc = shark
+        self._chain = [dump, tee]
+        self.meta = {"iface": iface, "filter": flt, "mode": "erspan",
+                     "started": time.time(), "pcap": pcap,
+                     "args": f"{td} -i {iface} … | tshark (ERSPAN decode)"}
+        self.reader = threading.Thread(target=self._pump, daemon=True)
+        self.reader.start()
+        if seconds:
+            threading.Timer(min(int(seconds), 3600), self.stop).start()
+        return dict(self.meta)
+
     def _pump(self):
         proc = self.proc
         for line in proc.stdout:
@@ -166,13 +238,22 @@ class Capture:
 
     def stop(self):
         with self.lock:
-            if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
-                try:
-                    self.proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    self.proc.kill()
+            for p in ([self.proc] + list(getattr(self, "_chain", []))):
+                if p and p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+            self._chain = []
             done = dict(self.meta)
+            cb = getattr(self, "on_stop", None)
+            self.on_stop = None
+        if cb:
+            try:
+                cb()          # tear the switch's mirror down with us
+            except Exception:
+                pass
         return done
 
     def snapshot(self, cursor=0):
