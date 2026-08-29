@@ -38,6 +38,7 @@ from router import pathtrace as pathmod
 from router import capture as capmod
 from router import routing as routingmod
 from router import dns as dnsmod
+from router import monitor as monitormod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -125,6 +126,7 @@ def save_settings(s):
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="")
 store = cdrmod.CdrStore(os.path.join(DATA_DIR, "cdr.sqlite"))
 _capture = capmod.Capture(DATA_DIR)
+_links = monitormod.LinkWatcher()
 
 
 class DeviceHub:
@@ -516,6 +518,44 @@ def api_ospf_status():
         "interfaces": sess.run("show ip ospf interface brief", timeout=60),
         "routes": sess.run("show ip route ospf", timeout=60),
     })
+
+
+# ---------------- link state / events ----------------
+
+@app.route("/api/linkstate")
+def api_linkstate():
+    """One cheap command per poll; diffs against the previous sample so
+    the dashboard can react to a cable being pulled instead of showing
+    whatever was true when the page loaded."""
+    dev = req_device()
+    since = int(request.values.get("since", 0))
+    try:
+        brief = hub.session(dev).run("show ip interface brief", timeout=45)
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e),
+                        **_links.snapshot(dev, since)})
+    state, new = _links.update(dev, brief)
+    snap = _links.snapshot(dev, since)
+    return jsonify({"ok": True, "interfaces": state,
+                    "events": snap["events"], "cursor": snap["cursor"]})
+
+
+@app.route("/api/linkstate/events")
+def api_linkstate_events():
+    """Every device's events, newest first — for the dashboard panel."""
+    snap = _links.snapshot(None, int(request.values.get("since", 0)))
+    names = {d["id"]: d.get("name", d["id"])
+             for d in load_settings().get("devices", [])}
+    for e in snap["events"]:
+        e["device_name"] = names.get(e["device"], e["device"])
+    snap["events"] = list(reversed(snap["events"]))
+    return jsonify(snap)
+
+
+@app.route("/api/linkstate/clear", methods=["POST"])
+def api_linkstate_clear():
+    _links.clear_events()
+    return jsonify({"ok": True})
 
 
 # ---------------- DNS server ----------------

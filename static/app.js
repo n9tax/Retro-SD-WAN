@@ -1492,6 +1492,80 @@ function extTick() {
 }
 $("#ext-refresh").addEventListener("click", (e) => busy(e.target, loadExtGrid));
 
+// ---------- link state: notice cables being pulled ----------
+// The interface tiles used to be read once when the dashboard opened, so a
+// link that dropped afterwards still showed green. This polls one cheap
+// command, updates the tiles, and shouts when something changes state.
+let LINK_CURSOR = 0, LINK_BUSY = false;
+const LINK_WORDS = { up: "came UP", down: "went DOWN",
+                     shutdown: "was shut down", "no-shutdown": "was re-enabled",
+                     removed: "was removed" };
+function linkAge(ts) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - ts));
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.round(s / 60) + "m ago";
+  return Math.round(s / 3600) + "h ago";
+}
+function renderLinkEvents(events) {
+  if (!events.length && !$("#ev-list").children.length) return;
+  const rows = events.map((e) => `
+    <div class="recent-row">
+      <span class="t">${new Date(e.at * 1000).toLocaleTimeString()}</span>
+      <span class="n">${e.device_name || e.device} — <b>${e.interface}</b>${e.ip ? " (" + e.ip + ")" : ""}</span>
+      <span class="${e.up ? "ok" : "bad"}">${LINK_WORDS[e.kind] || (e.up ? "came UP" : "went DOWN")} · ${linkAge(e.at)}</span>
+    </div>`).join("");
+  $("#ev-list").insertAdjacentHTML("afterbegin", rows);
+  while ($("#ev-list").children.length > 60) $("#ev-list").lastElementChild.remove();
+  $("#events-panel").hidden = false;
+  $("#ev-count").textContent = $("#ev-list").children.length + " event(s)";
+}
+async function linkTick() {
+  if (LINK_BUSY || !DEVICE || document.hidden) return;
+  if (!$("#tab-dashboard").classList.contains("active")) return;
+  if (deviceRole() === "unifi") return;      // controller has its own views
+  LINK_BUSY = true;
+  try {
+    const d = await api("/api/linkstate?since=" + LINK_CURSOR);
+    if (!d.ok) return;
+    LINK_CURSOR = d.cursor;
+    // repaint the router interface tiles from the fresh sample
+    if (RTR_IFS.length) {
+      RTR_IFS.forEach((i) => {
+        const st = d.interfaces[i.name];
+        if (!st) return;
+        i.oper = st.oper;
+        i.live_ip = st.ip;
+      });
+      const grid = $("#rtr-if-grid");
+      if (grid) $$("#rtr-if-grid .port[data-ri]").forEach((el) => {
+        const i = RTR_IFS[Number(el.dataset.ri)];
+        const st = d.interfaces[i.name];
+        if (!st) return;
+        el.className = "port " + (i.shutdown ? "shut" : st.up ? "up" : "down");
+        const pd = el.querySelector(".pd");
+        if (pd) pd.textContent = i.description || (i.shutdown ? "SHUTDOWN" : st.oper);
+      });
+    }
+    if (d.events.length) {
+      const ev = await api("/api/linkstate/events?since=" +
+                           (d.events[0].n - 1));
+      renderLinkEvents(ev.events || []);
+      d.events.forEach((e) =>
+        toast(`${e.interface} ${LINK_WORDS[e.kind] || (e.up ? "came UP" : "went DOWN")}`,
+              !e.up));
+    }
+  } catch { /* a poll failure is not worth a popup */ }
+  finally { LINK_BUSY = false; }
+}
+setInterval(linkTick, 10000);
+$("#ev-clear").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    await api("/api/linkstate/clear", { body: {} });
+    $("#ev-list").innerHTML = "";
+    $("#events-panel").hidden = true;
+  })
+);
+
 // ---------- IVR ----------
 let IVR = { media: [], apps: [], numbers: [] };
 async function loadIvr() {
