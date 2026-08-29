@@ -170,3 +170,21 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   fine, so tcpdump owns the wire and tshark decodes the pcap.
 - tshark block-buffers a pipe regardless of -l/stdbuf/pty; the live view
   re-reads the growing pcap in 1s passes instead of streaming.
+
+## Session hygiene (learned by locking ourselves out)
+- The ssh client runs with start_new_session=True, so killing app.py does
+  NOT kill it — the child survives holding a router vty. The 2851 has 5
+  vtys; after enough restarts SSH stops answering entirely (port 22
+  silently drops SYNs while port 23 still RSTs — that asymmetry is the
+  tell). app.py now hangs up every session via atexit + SIGTERM/SIGINT
+  handlers (hub.close_all()).
+- NEVER install a SIGHUP handler unconditionally: nohup sets SIGHUP to
+  SIG_IGN, and overriding it makes the app die when its launching shell
+  exits. Skip any signal already set to SIG_IGN.
+- Router vtys were `exec-timeout 0 0` (never expire) — now 30 minutes on
+  n9taxbell so a leaked session self-heals.
+- Recovery when SSH is locked out: console. /dev/ttyS0 and /dev/ttyUSB0
+  both exist and the cables move around — ttyS0 was the VAX (GOZER, VMS)
+  at one point. Identify by reading, then `clear line <n>` the stale
+  vtys. The 3850's ssh client CANNOT reach the 2851 (no cipher overlap:
+  3850 offers CTR only, 2851 CBC only), so it is not a way in.

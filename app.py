@@ -6,11 +6,13 @@ serial consoles or telnet vtys, and serves a single-page GUI for T1/PRI
 provisioning, call routing, ethernet/VLAN management, switch port + PoE
 control, and call-history collection for simulated billing.
 """
+import atexit
 import base64
 import functools
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import threading
@@ -172,8 +174,48 @@ class DeviceHub:
         if s:
             s.disconnect()
 
+    def close_all(self):
+        """Hang up every device session.
+
+        This matters more than it looks: the ssh client runs in its own
+        session (start_new_session), so killing the app does NOT kill it —
+        the child lives on holding a vty line. Five restarts and the
+        router stops accepting SSH entirely, which is exactly how the
+        road case became unmanageable (vtys idle for five days).
+        """
+        with self.lock:
+            sessions = list(self.sessions.values())
+            self.sessions.clear()
+        for s in sessions:
+            try:
+                s.disconnect()
+            except Exception:
+                pass
+
 
 hub = DeviceHub()
+
+
+@atexit.register
+def _hangup_sessions():
+    hub.close_all()
+
+
+def _sig_hangup(signum, _frame):
+    hub.close_all()
+    raise SystemExit(0)
+
+
+for _s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    try:
+        # never override an inherited "ignore" — nohup sets SIGHUP to
+        # SIG_IGN on purpose, and replacing it would make the app exit
+        # the moment its launching shell goes away
+        if signal.getsignal(_s) is signal.SIG_IGN:
+            continue
+        signal.signal(_s, _sig_hangup)
+    except (ValueError, OSError):
+        pass          # not the main thread / not supported here
 
 
 def req_device(role=None):
