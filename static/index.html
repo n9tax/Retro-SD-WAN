@@ -28,6 +28,7 @@
   <button data-tab="t1" data-roles="router">T1 / PRI</button>
   <button data-tab="ethernet" data-roles="router">Ethernet</button>
   <button data-tab="ospf" data-roles="router">Routing</button>
+  <button data-tab="dns" data-roles="router">DNS</button>
   <button data-tab="routing" data-roles="router">Call Routing</button>
   <button data-tab="phones" data-roles="router">Phones</button>
   <button data-tab="ports" data-roles="router">Voice Ports</button>
@@ -241,6 +242,70 @@
         <label>Name <input id="swvlan-name" placeholder="MGMT"></label>
         <button id="swvlan-add" class="accent small">Create VLAN</button>
       </div>
+    </div>
+  </section>
+
+  <section id="tab-dns" class="tab">
+    <div class="panel">
+      <h2>DNS server <span id="dns-badge" class="hint" style="margin:0"></span></h2>
+      <p class="hint">This router can be the DNS server for the show network: it answers
+        from its own host table, forwards anything else upstream, and — if you give it an
+        authoritative zone — owns that domain outright. Hand clients the address it
+        listens on (any of its interface IPs, so a loopback is the stable choice).</p>
+      <div class="form-row">
+        <label class="checkbox"><input id="dns-enabled" type="checkbox"> DNS server enabled</label>
+        <label class="checkbox"><input id="dns-lookup" type="checkbox"> resolve names itself (ip domain lookup)</label>
+        <label>Local domain <input id="dns-domain" placeholder="in-tel.net" style="width:11em"></label>
+        <label>Query source <select id="dns-srcif"></select></label>
+      </div>
+      <div class="form-row">
+        <label>Forwarders (upstream, one per line)
+          <textarea id="dns-fwd" rows="3" class="mono" style="width:14em"></textarea></label>
+        <label>Authoritative zones (one per line — <span class="mono">zone [ns] [mailbox]</span>)
+          <textarea id="dns-zones" rows="3" class="mono" style="width:26em"
+            placeholder="in-tel.net"></textarea></label>
+      </div>
+      <div class="btn-row">
+        <button id="dns-preview" class="small">Preview</button>
+        <button id="dns-apply" class="accent small">Apply DNS settings</button>
+      </div>
+      <div id="dns-addrs" class="hint"></div>
+      <pre id="dns-out" class="mono-block" hidden></pre>
+    </div>
+
+    <div class="panel">
+      <h2>Host records <span id="dns-hostcount" class="hint" style="margin:0"></span></h2>
+      <table id="dns-host-table">
+        <thead><tr><th>Name</th><th>Address(es)</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="form-row">
+        <label>Name <input id="dh-name" placeholder="bell (domain added automatically)" style="width:16em"></label>
+        <label>Address <input id="dh-ip" placeholder="172.24.9.1" style="width:10em"></label>
+        <button id="dh-add" class="accent small">Add record</button>
+      </div>
+      <div class="form-row">
+        <label style="flex:1">Bulk import — <span class="mono">name ip</span> or
+          <span class="mono">ip name</span> per line, #comments ignored
+          <textarea id="dh-bulk" rows="4" class="mono" style="width:100%"
+            placeholder="bell 172.24.9.1&#10;172.24.9.2 switch&#10;operator 172.24.255.4"></textarea></label>
+      </div>
+      <div class="btn-row">
+        <button id="dh-bulk-preview" class="small">Preview import</button>
+        <button id="dh-bulk-apply" class="accent small">Import records</button>
+        <label class="checkbox"><input id="dh-replace" type="checkbox">
+          replace the whole table (delete records not in the paste)</label>
+      </div>
+      <pre id="dh-out" class="mono-block" hidden></pre>
+    </div>
+
+    <div class="panel">
+      <h2>Test a lookup</h2>
+      <div class="form-row">
+        <label>Name <input id="dns-test-name" placeholder="bell.in-tel.net" style="width:16em"></label>
+        <button id="dns-test-go" class="small">Resolve from the router</button>
+      </div>
+      <pre id="dns-test-out" class="mono-block" hidden></pre>
     </div>
   </section>
 

@@ -2475,6 +2475,7 @@ const TAB_LOADERS = {
   t1: loadT1,
   ethernet: loadEthernet,
   ospf: loadOspf,
+  dns: loadDns,
   routing: loadPeers,
   phones: loadPhones,
   ports: async () => { await loadPorts(); loadDsp().catch(() => {
@@ -3012,3 +3013,102 @@ $("#upe-cycle").addEventListener("click", (e) =>
   })
 );
 $("#unifi-refresh").addEventListener("click", (e) => busy(e.target, loadUnifiTab));
+
+// ---------- DNS server ----------
+function dnsBody() {
+  const lines = (s) => $(s).value.split("\n").map((x) => x.trim()).filter(Boolean);
+  return {
+    enabled: $("#dns-enabled").checked,
+    lookup: $("#dns-lookup").checked,
+    domain: $("#dns-domain").value.trim(),
+    source_interface: $("#dns-srcif").value,
+    name_servers: lines("#dns-fwd"),
+    primary_zones: lines("#dns-zones").map((l) => {
+      const [zone, ns, mailbox] = l.split(/\s+/);
+      return { zone, ns, mailbox };
+    }),
+  };
+}
+async function loadDns() {
+  const d = await api("/api/dns");
+  const s = d.dns || {};
+  $("#dns-badge").innerHTML = s.server
+    ? `<span style="color:#19e05e">answering queries</span>`
+    : `<span style="color:#ff3b30">server off</span>`;
+  $("#dns-enabled").checked = !!s.server;
+  $("#dns-lookup").checked = s.lookup !== false;
+  $("#dns-domain").value = s.domain || "";
+  $("#dns-fwd").value = (s.name_servers || []).join("\n");
+  $("#dns-zones").value = (s.primary_zones || [])
+    .map((z) => `${z.zone} ${z.ns} ${z.mailbox}`).join("\n");
+  $("#dns-srcif").innerHTML = `<option value="">(default)</option>` +
+    (d.interfaces || []).map((i) =>
+      `<option ${i === s.source_interface ? "selected" : ""}>${i}</option>`).join("");
+  $("#dns-addrs").innerHTML = "Clients can point at: " +
+    ((d.addresses || []).map((a) =>
+      `<span class="mono">${a.ip}</span> (${a.interface})`).join(", ") || "no addresses");
+  const hosts = s.hosts || [];
+  $("#dns-hostcount").textContent = hosts.length + " record(s)";
+  $("#dns-host-table tbody").innerHTML = hosts.map((h) => `<tr>
+    <td class="mono">${h.name}</td><td class="mono">${(h.ips || []).join(", ")}</td>
+    <td><button class="small danger" data-dhdel="${h.name}">del</button></td>
+  </tr>`).join("") || `<tr><td colspan="3">no host records yet</td></tr>`;
+  $$("#dns-host-table [data-dhdel]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      const r = await api("/api/dns/hosts",
+        { body: { hosts: [{ name: b.dataset.dhdel, delete: true }] } });
+      toast(r.errors?.length ? "delete failed" : "record removed", !!r.errors?.length);
+      await loadDns();
+    })));
+}
+$("#dns-preview").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dns/apply", { body: { ...dnsBody(), preview: true } });
+    $("#dns-out").hidden = false;
+    $("#dns-out").textContent = (r.warnings?.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "")
+      + (r.commands.join("\n") || "(no changes)");
+  })
+);
+$("#dns-apply").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dns/apply", { body: dnsBody() });
+    $("#dns-out").hidden = false;
+    $("#dns-out").textContent = r.commands.join("\n") + "\n\n" +
+      (r.errors?.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+                        : "✓ applied" + (r.warnings?.length ? "\n! " + r.warnings.join("\n! ") : ""));
+    toast(r.errors?.length ? "applied with errors" : "DNS settings applied", !!r.errors?.length);
+    await loadDns();
+  })
+);
+$("#dh-add").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const name = $("#dh-name").value.trim(), ip = $("#dh-ip").value.trim();
+    if (!name || !ip) return toast("name and address, please", true);
+    const r = await api("/api/dns/hosts", { body: { text: `${name} ${ip}` } });
+    if (r.errors?.length) return toast("add failed — see output", true);
+    $("#dh-name").value = $("#dh-ip").value = "";
+    toast("record added");
+    await loadDns();
+  })
+);
+function dhBulk(preview) {
+  return async (e) => busy(e.target, async () => {
+    const r = await api("/api/dns/hosts", { body: {
+      text: $("#dh-bulk").value, replace: $("#dh-replace").checked, preview } });
+    $("#dh-out").hidden = false;
+    $("#dh-out").textContent = (r.warnings?.length ? "! " + r.warnings.join("\n! ") + "\n\n" : "")
+      + (r.commands.join("\n") || "(no changes)")
+      + (preview ? "" : (r.errors?.length
+          ? "\n\nERRORS:\n" + r.errors.map((x) => x.output).join("\n") : "\n\n✓ applied"));
+    if (!preview) { toast(r.errors?.length ? "import had errors" : "records imported", !!r.errors?.length); await loadDns(); }
+  });
+}
+$("#dh-bulk-preview").addEventListener("click", dhBulk(true));
+$("#dh-bulk-apply").addEventListener("click", dhBulk(false));
+$("#dns-test-go").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const r = await api("/api/dns/lookup", { body: { name: $("#dns-test-name").value.trim() } });
+    $("#dns-test-out").hidden = false;
+    $("#dns-test-out").textContent = (r.ping || "") + "\n" + (r.hosts || "");
+  })
+);

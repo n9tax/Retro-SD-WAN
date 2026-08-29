@@ -37,6 +37,7 @@ from router import ivr as ivrmod
 from router import pathtrace as pathmod
 from router import capture as capmod
 from router import routing as routingmod
+from router import dns as dnsmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -514,6 +515,108 @@ def api_ospf_status():
         "neighbors": sess.run("show ip ospf neighbor", timeout=60),
         "interfaces": sess.run("show ip ospf interface brief", timeout=60),
         "routes": sess.run("show ip route ospf", timeout=60),
+    })
+
+
+# ---------------- DNS server ----------------
+
+@app.route("/api/dns")
+def api_dns():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    dns = dict(parsed.get("dns") or {})
+    # which addresses this router answers on, so the UI can tell the
+    # operator what to hand out as "the DNS server"
+    addrs = []
+    for i in parsed["interfaces"]:
+        ip = (i.get("ip") or {}).get("address")
+        if ip and ip != "dhcp":
+            addrs.append({"interface": i["name"], "ip": ip})
+    return jsonify({"dns": dns, "addresses": addrs,
+                    "interfaces": [i["name"] for i in parsed["interfaces"]]})
+
+
+@app.route("/api/dns/apply", methods=["POST"])
+def api_dns_apply():
+    dev = req_device("router")
+    body = request.json or {}
+    parsed = parsed_or_refresh(dev)
+    cmds, warnings = dnsmod.generate_dns_commands(parsed.get("dns"), body)
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/dns/hosts", methods=["POST"])
+def api_dns_hosts():
+    """Add/update/delete `ip host` records, or bulk-import a paste."""
+    dev = req_device("router")
+    body = request.json or {}
+    parsed = parsed_or_refresh(dev)
+    cur = (parsed.get("dns") or {}).get("hosts", [])
+    if body.get("text") is not None:
+        hosts = dnsmod.hosts_from_text(
+            body["text"], (parsed.get("dns") or {}).get("domain"))
+    else:
+        hosts = body.get("hosts") or []
+    cmds, warnings = dnsmod.generate_host_commands(
+        cur, hosts, replace=bool(body.get("replace")))
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings,
+                        "parsed": hosts})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/dns/hosts/from-directory", methods=["POST"])
+def api_dns_hosts_from_directory():
+    """Turn the show phone directory into DNS records — every extension
+    that has a name becomes <name>.<domain> pointing at the router that
+    serves it (the phones themselves are DHCP, so the useful record is
+    the switchboard address)."""
+    dev = req_device("router")
+    body = request.json or {}
+    target = (body.get("ip") or "").strip()
+    if not target:
+        return api_error("need the IP these names should resolve to", 400)
+    parsed = parsed_or_refresh(dev)
+    domain = (parsed.get("dns") or {}).get("domain")
+    hosts = []
+    for e in _load_directory():
+        label = re.sub(r"[^A-Za-z0-9-]+", "-",
+                       f"{e.get('first','')} {e.get('last','')}".strip()
+                       ).strip("-").lower()
+        if not label:
+            continue
+        hosts.append({"name": dnsmod._qualify(label, domain), "ips": [target]})
+    cmds, warnings = dnsmod.generate_host_commands(
+        (parsed.get("dns") or {}).get("hosts", []), hosts)
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings,
+                        "count": len(hosts)})
+    results, errors = hub.session(dev).apply_config(cmds, timeout=60)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/dns/lookup", methods=["POST"])
+def api_dns_lookup():
+    """Ask the router itself to resolve a name — proves the server works
+    from the inside, including its own host table."""
+    dev = req_device("router")
+    name = (request.json or {}).get("name", "").strip()
+    if not re.match(r"^[A-Za-z0-9._-]{1,253}$", name):
+        return api_error("bad name to look up", 400)
+    sess = hub.session(dev)
+    return jsonify({
+        "ping": sess.run(f"ping {name} repeat 1", timeout=60),
+        "hosts": sess.run("show hosts", timeout=60),
     })
 
 

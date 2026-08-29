@@ -66,6 +66,9 @@ def parse_running_config(text):
         "eigrp": [],
         "rip": None,
         "bgp": None,
+        "dns": {"server": False, "lookup": True, "domain": None,
+                "name_servers": [], "hosts": [], "primary_zones": [],
+                "source_interface": None},
         "voice_register_global": None,
         "voice_register_dns": [],
         "voice_register_pools": [],
@@ -75,6 +78,36 @@ def parse_running_config(text):
         "tftp_server_files": [],
         "raw": text,
     }
+
+    # DNS is all single lines too (IOS spells the domain command both
+    # "ip domain name X" and the older "ip domain-name X")
+    dns = model["dns"]
+    for line in text.splitlines():
+        s = line.strip()
+        if s == "ip dns server":
+            dns["server"] = True
+        elif s == "no ip domain lookup" or s == "no ip domain-lookup":
+            dns["lookup"] = False
+        elif s.startswith(("ip domain name ", "ip domain-name ")):
+            dns["domain"] = s.split()[-1]
+        elif s.startswith("ip name-server "):
+            dns["name_servers"] += s.split()[2:]
+        elif s.startswith(("ip domain lookup source-interface ",
+                           "ip domain-lookup source-interface ")):
+            dns["source_interface"] = s.split()[-1]
+        elif s.startswith("ip host ") and " vrf " not in s:
+            # ip host NAME [tcp-port] A.B.C.D [A.B.C.D ...]
+            parts = s.split()
+            ips = [p for p in parts[3:]
+                   if re.match(r"^\d+\.\d+\.\d+\.\d+$", p)]
+            if len(parts) >= 4 and ips:
+                dns["hosts"].append({"name": parts[2], "ips": ips, "raw": s})
+        elif s.startswith("ip dns primary "):
+            m = re.match(r"ip dns primary (\S+) soa (\S+) (\S+)", s)
+            if m:
+                dns["primary_zones"].append(
+                    {"zone": m.group(1), "ns": m.group(2),
+                     "mailbox": m.group(3), "raw": s})
 
     # static routes are single lines, not blocks — scan the raw text
     for line in text.splitlines():
