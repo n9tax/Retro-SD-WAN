@@ -322,21 +322,32 @@
     <div class="panel">
       <h2>Routing table
         <span class="right">
-          <select id="rt-filter" class="mono">
-            <option value="">all routes</option>
-            <option value="static">static</option>
-            <option value="connected">connected</option>
-            <option value="ospf">ospf</option>
-            <option value="eigrp">eigrp</option>
-            <option value="rip">rip</option>
-            <option value="bgp">bgp</option>
-          </select>
+          <span id="rt-summary" class="hint" style="margin:0"></span>
           <button id="rt-refresh" class="small">&#8635;</button>
         </span>
       </h2>
-      <pre id="rt-out" class="mono-block tall">&mdash;</pre>
+      <div id="rt-groups"></div>
+      <details><summary class="hint">raw show ip route</summary>
+        <pre id="rt-out" class="mono-block tall">&mdash;</pre></details>
       <details><summary class="hint">show ip protocols</summary>
         <pre id="rt-protocols" class="mono-block">&mdash;</pre></details>
+    </div>
+
+    <div class="panel">
+      <h2>Path tuning <span class="hint" style="margin:0">— steer traffic instead of pulling cables</span></h2>
+      <p class="hint">These are the inputs the routing protocols actually compare.
+        <b>AD</b> (on a static route) decides which <i>source</i> of a route wins — lower wins,
+        so a floating static with AD 250 only carries traffic when everything better is gone.
+        <b>Delay</b> and <b>bandwidth</b> feed the EIGRP metric (delay adds linearly — the
+        gentle knob). <b>OSPF cost</b> is per-link; raise it on the path you want drained.
+        Changing bandwidth also skews QoS and interface stats, so prefer delay/cost for tuning.
+        Blank a field and apply to return it to hardware default.</p>
+      <table id="pt-table">
+        <thead><tr><th>Interface</th><th>IP</th><th>State</th>
+          <th>Bandwidth (kbit)</th><th>Delay (&micro;s)</th><th>OSPF cost</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <pre id="pt-out" class="mono-block" hidden></pre>
     </div>
 
     <div class="panel">
@@ -345,7 +356,7 @@
         <thead><tr><th>Network</th><th>Mask</th><th>Interface</th><th>Next hop</th><th>AD</th><th>Name</th><th></th></tr></thead>
         <tbody></tbody>
       </table>
-      <div class="form-row">
+      <div class="form-row" id="sr-form">
         <label>Network <input id="sr-net" placeholder="10.5.0.0" style="width:9em"></label>
         <label>Mask <input id="sr-mask" placeholder="255.255.0.0" style="width:9em"></label>
         <label>Interface <input id="sr-iface" placeholder="(optional)" style="width:9em"></label>
@@ -353,6 +364,7 @@
         <label>AD <input id="sr-ad" type="number" min="1" max="255" placeholder="1" style="width:4em"></label>
         <label>Name <input id="sr-name" placeholder="(optional)" style="width:8em"></label>
         <button id="sr-add" class="accent small">Add route</button>
+        <button id="sr-cancel" class="small" hidden>Cancel edit</button>
       </div>
       <pre id="sr-out" class="mono-block" hidden></pre>
     </div>

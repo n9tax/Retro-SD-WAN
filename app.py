@@ -724,17 +724,68 @@ def api_routing():
 
 @app.route("/api/routing/table")
 def api_routing_table():
-    """The live routing table and protocol summary — pure display."""
+    """The live routing table, parsed into per-protocol groups."""
     dev = req_device("router")
     sess = hub.session(dev)
-    proto = request.values.get("proto", "")
-    cmd = "show ip route"
-    if proto in ("ospf", "eigrp", "rip", "bgp", "static", "connected"):
-        cmd = f"show ip route {proto}"
+    raw = sess.run("show ip route", timeout=90)
+    routes = routingmod.parse_route_table(raw)
+    groups = {}
+    for r in routes:
+        groups.setdefault(r["group"], []).append(r)
     return jsonify({
-        "route_table": sess.run(cmd, timeout=90),
+        "groups": groups,
+        "route_table": raw,
         "protocols": sess.run("show ip protocols", timeout=60),
     })
+
+
+@app.route("/api/routing/metrics")
+def api_routing_metrics():
+    """Effective per-interface routing inputs: bandwidth, delay, OSPF cost.
+
+    These are the tuning knobs — lengthen a path's delay or cost and
+    traffic prefers the other one, no cable-pulling required.
+    """
+    dev = req_device("router")
+    sess = hub.session(dev)
+    metrics = routingmod.parse_interface_metrics(
+        sess.run("show interfaces", timeout=90))
+    costs = routingmod.parse_ospf_costs(
+        sess.run("show ip ospf interface brief", timeout=60))
+    parsed = parsed_or_refresh(dev)
+    rows = []
+    for i in parsed["interfaces"]:
+        m = metrics.get(i["name"])
+        if not m:
+            continue
+        if i["name"].startswith(("Async", "Group-Async", "NVI", "Null")):
+            continue
+        rows.append({
+            "interface": i["name"],
+            "ip": (i.get("ip") or {}).get("address"),
+            "description": i.get("description"),
+            "shutdown": i.get("shutdown"),
+            "oper": m.get("oper"),
+            "bandwidth_kbit": m.get("bandwidth_kbit"),
+            "delay_usec": m.get("delay_usec"),
+            "ospf_cost": costs.get(i["name"]),
+            "ospf": i["name"] in costs,
+        })
+    return jsonify({"interfaces": rows})
+
+
+@app.route("/api/routing/metrics", methods=["POST"])
+def api_routing_metrics_set():
+    dev = req_device("router")
+    body = request.json or {}
+    cmds, warnings = routingmod.interface_metric_commands(
+        body.get("interface"), body)
+    if body.get("preview"):
+        return jsonify({"commands": cmds, "warnings": warnings})
+    results, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
+                    "results": results, "errors": errors})
 
 
 @app.route("/api/routing/static", methods=["POST"])

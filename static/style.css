@@ -237,3 +237,10 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
 .trace-badge { font-size: 11px; padding: 1px 7px; border-radius: 10px; }
 .trace-badge.ok { background: #1d3a26; color: var(--green); }
 .trace-badge.bad { background: #3a1d1d; color: var(--red); }
+
+/* routing table groups */
+.rt-group { margin: 6px 0; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+.rt-group summary { cursor: pointer; padding: 4px 0; }
+.rt-group table { margin: 4px 0 8px; }
+.rt-table td, .rt-table th { padding: 3px 10px; }
+#pt-table input { padding: 2px 6px; }

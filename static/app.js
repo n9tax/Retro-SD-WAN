@@ -2229,21 +2229,131 @@ function nextOspfPid() {
 // ---------- routing: table, static, eigrp, rip, bgp ----------
 let BGP_NBRS = [];      // staged neighbour edits for the BGP panel
 
+const RT_GROUP_ORDER = ["static", "connected", "ospf", "eigrp", "rip", "bgp",
+                        "isis", "other"];
+const RT_GROUP_TITLES = { static: "Static", connected: "Connected & local",
+  ospf: "OSPF", eigrp: "EIGRP", rip: "RIP", bgp: "BGP", isis: "IS-IS",
+  other: "Other" };
+
+function maskFromLen(len) {
+  const m = [];
+  for (let i = 0; i < 4; i++) {
+    const bits = Math.min(8, Math.max(0, len - i * 8));
+    m.push(bits === 0 ? 0 : 256 - (1 << (8 - bits)));
+  }
+  return m.join(".");
+}
+
+function renderRouteGroups(groups) {
+  const total = Object.values(groups).flat().length;
+  $("#rt-summary").textContent = total + " route(s)";
+  $("#rt-groups").innerHTML = RT_GROUP_ORDER
+    .filter((g) => groups[g]?.length)
+    .map((g) => {
+      const rows = groups[g].map((r) => {
+        const hops = r.hops.length ? r.hops : [{}];
+        return hops.map((h, hi) => `<tr>
+          ${hi === 0 ? `<td class="mono" rowspan="${hops.length}">${r.prefix}${r.default ? " ★" : ""}</td>
+                        <td class="mono" rowspan="${hops.length}">${r.code}</td>` : ""}
+          <td class="mono">${h.via || "direct"}</td>
+          <td>${h.interface || ""}</td>
+          <td class="mono">${h.via != null ? `${h.ad}/${h.metric}` : ""}</td>
+          <td>${h.age || ""}</td>
+          ${hi === 0 ? `<td rowspan="${hops.length}">${g !== "static" && g !== "connected"
+            ? `<button class="small" data-rtpin="${r.prefix}" title="pre-fill a static route for this prefix — set AD below the protocol's to take over, or 250 as a floating fallback">pin</button>` : ""}</td>` : ""}
+        </tr>`).join("");
+      }).join("");
+      return `<details class="rt-group" ${g === "connected" ? "" : "open"}>
+        <summary><b>${RT_GROUP_TITLES[g]}</b> <span class="hint">${groups[g].length} route(s)</span></summary>
+        <table class="rt-table">
+          <thead><tr><th>Prefix</th><th>Code</th><th>Via</th><th>Interface</th><th>AD/metric</th><th>Age</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </details>`;
+    }).join("") || `<p class="hint">no routes parsed</p>`;
+  $$("#rt-groups [data-rtpin]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const [net, len] = b.dataset.rtpin.split("/");
+      $("#sr-net").value = net;
+      $("#sr-mask").value = maskFromLen(Number(len ?? 32));
+      $("#sr-form").scrollIntoView({ behavior: "smooth", block: "center" });
+      $("#sr-nh").focus();
+      toast("static form pre-filled — pick a next hop and an AD");
+    }));
+}
+
 async function loadRoutingTable() {
-  const d = await api("/api/routing/table?proto=" + $("#rt-filter").value);
+  const d = await api("/api/routing/table");
+  renderRouteGroups(d.groups || {});
   $("#rt-out").textContent = d.route_table || "—";
   $("#rt-protocols").textContent = d.protocols || "—";
 }
-$("#rt-refresh").addEventListener("click", (e) => busy(e.target, loadRoutingTable));
-$("#rt-filter").addEventListener("change", () => loadRoutingTable().catch(() => {}));
+$("#rt-refresh").addEventListener("click", (e) =>
+  busy(e.target, async () => { await loadRoutingTable(); await loadPathTuning(); }));
+
+// ---------- path tuning: bandwidth / delay / ospf cost ----------
+async function loadPathTuning() {
+  const d = await api("/api/routing/metrics");
+  $("#pt-table tbody").innerHTML = (d.interfaces || []).map((i, n) => `<tr data-pt="${n}">
+    <td class="mono">${i.interface}${i.description ? `<div class="hint">${i.description}</div>` : ""}</td>
+    <td class="mono">${i.ip || ""}</td>
+    <td class="${i.oper === "up" ? "ok" : "bad"}">${i.shutdown ? "shut" : i.oper}</td>
+    <td><input class="mono pt-bw" value="${i.bandwidth_kbit ?? ""}" style="width:7em"></td>
+    <td><input class="mono pt-dly" value="${i.delay_usec ?? ""}" style="width:7em"></td>
+    <td>${i.ospf ? `<input class="mono pt-cost" value="${i.ospf_cost ?? ""}" style="width:5em">`
+                 : `<span class="hint" title="interface is not in OSPF">—</span>`}</td>
+    <td><button class="small accent" data-ptapply="${i.interface}">Apply</button></td>
+  </tr>`).join("") || `<tr><td colspan="7">no routed interfaces</td></tr>`;
+  $$("#pt-table [data-ptapply]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      const tr = b.closest("tr");
+      const body = { interface: b.dataset.ptapply };
+      const bw = tr.querySelector(".pt-bw").value.trim();
+      const dly = tr.querySelector(".pt-dly").value.trim();
+      body.bandwidth_kbit = bw ? Number(bw) : null;
+      body.delay_usec = dly ? Number(dly) : null;
+      const cost = tr.querySelector(".pt-cost");
+      if (cost) body.ospf_cost = cost.value.trim() ? Number(cost.value) : null;
+      const r = await api("/api/routing/metrics", { body });
+      $("#pt-out").hidden = false;
+      $("#pt-out").textContent = r.commands.join("\n") + "\n\n" +
+        (r.errors?.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n")
+          : "✓ applied" + (r.warnings?.length ? "\n! " + r.warnings.join("\n! ") : ""));
+      toast(r.errors?.length ? "apply failed" : `${b.dataset.ptapply} tuned`, !!r.errors?.length);
+      if (!r.errors?.length) { await loadPathTuning(); loadRoutingTable().catch(() => {}); }
+    })));
+}
+
+// ---------- static routes: add, edit, delete ----------
+let SR_EDITING = null;    // the original route while a row is being edited
+
+function srSetEditing(route) {
+  SR_EDITING = route;
+  $("#sr-net").value = route ? route.network : $("#sr-net").value;
+  if (route) {
+    $("#sr-mask").value = route.mask;
+    $("#sr-iface").value = route.interface || "";
+    $("#sr-nh").value = route.next_hop || "";
+    $("#sr-ad").value = route.distance || "";
+    $("#sr-name").value = route.name || "";
+  }
+  $("#sr-add").textContent = route ? "Save changes" : "Add route";
+  $("#sr-cancel").hidden = !route;
+}
 
 function renderStatics(routes) {
   $("#static-table tbody").innerHTML = routes.map((r, i) => `<tr>
     <td class="mono">${r.network}</td><td class="mono">${r.mask}</td>
     <td>${r.interface || ""}</td><td class="mono">${r.next_hop || ""}</td>
     <td>${r.distance || 1}</td><td>${r.name || ""}</td>
-    <td><button class="small danger" data-srdel="${i}">del</button></td>
+    <td><button class="small" data-sredit="${i}">edit</button>
+        <button class="small danger" data-srdel="${i}">del</button></td>
   </tr>`).join("") || `<tr><td colspan="7">no static routes</td></tr>`;
+  $$("#static-table [data-sredit]").forEach((b) =>
+    b.addEventListener("click", () => {
+      srSetEditing(routes[Number(b.dataset.sredit)]);
+      $("#sr-form").scrollIntoView({ behavior: "smooth", block: "center" });
+    }));
   $$("#static-table [data-srdel]").forEach((b) =>
     b.addEventListener("click", () => busy(b, async () => {
       const r = routes[Number(b.dataset.srdel)];
@@ -2254,6 +2364,11 @@ function renderStatics(routes) {
       await loadRouting();
     })));
 }
+$("#sr-cancel").addEventListener("click", () => {
+  srSetEditing(null);
+  ["#sr-net", "#sr-mask", "#sr-iface", "#sr-nh", "#sr-ad", "#sr-name"]
+    .forEach((s) => ($(s).value = ""));
+});
 $("#sr-add").addEventListener("click", (e) =>
   busy(e.target, async () => {
     const route = {
@@ -2262,11 +2377,16 @@ $("#sr-add").addEventListener("click", (e) =>
       distance: Number($("#sr-ad").value) || undefined,
       name: $("#sr-name").value.trim() || undefined,
     };
-    const r = await api("/api/routing/static", { body: { routes: [route] } });
+    // an edit is a delete of the old line plus an add of the new one,
+    // applied together so the prefix never disappears from the table
+    const routes = SR_EDITING ? [{ ...SR_EDITING, delete: true }, route]
+                              : [route];
+    const r = await api("/api/routing/static", { body: { routes } });
     $("#sr-out").hidden = false;
     $("#sr-out").textContent = r.commands.join("\n") +
       (r.errors?.length ? "\n\nERRORS:\n" + r.errors.map((x) => x.output).join("\n") : "\n\n✓ applied");
     if (!r.errors?.length) {
+      srSetEditing(null);
       ["#sr-net", "#sr-mask", "#sr-iface", "#sr-nh", "#sr-ad", "#sr-name"]
         .forEach((s) => ($(s).value = ""));
       await loadRouting();
@@ -2374,6 +2494,7 @@ async function loadRouting() {
   }
   renderBgpNbrs();
   loadRoutingTable().catch(() => {});
+  loadPathTuning().catch(() => {});
 }
 
 async function loadOspf() {
