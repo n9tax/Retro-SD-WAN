@@ -41,6 +41,7 @@ from router import capture as capmod
 from router import routing as routingmod
 from router import dns as dnsmod
 from router import monitor as monitormod
+from router import trunkview as trunkmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -598,6 +599,32 @@ def api_linkstate_events():
 def api_linkstate_clear():
     _links.clear_events()
     return jsonify({"ok": True})
+
+
+@app.route("/api/trunk/activity")
+def api_trunk_activity():
+    """PRI timeslot occupancy with the call on each slot, plus every
+    active call leg — who's talking to whom over what path."""
+    dev = req_device("router")
+    sess = hub.session(dev)
+    svc = trunkmod.parse_isdn_service(
+        sess.run("show isdn service", timeout=45))
+    legs = trunkmod.parse_active_brief(
+        sess.run("show call active voice brief", timeout=45))
+    asm = trunkmod.assemble(legs, svc["port"])
+    slots = []
+    for ts, c in sorted(svc["channels"].items()):
+        if not c["in_service"]:
+            continue
+        call = asm["slots"].get(ts)
+        slots.append({"ts": ts, "busy": c["busy"],
+                      "call": call and {
+                          "calling": call["calling"],
+                          "called": call["called"],
+                          "dur": call["dur"],
+                          "dir": call.get("trunk_dir")}})
+    return jsonify({"port": svc["port"], "slots": slots,
+                    "calls": asm["calls"]})
 
 
 # ---------------- DNS server ----------------
