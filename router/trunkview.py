@@ -18,7 +18,9 @@ ISDN_PORT_RE = re.compile(r"ISDN (\S+), Channel")
 _ROW_RE = re.compile(r"^(Channel|State)\s*:\s*([\d ]+)$")
 
 # '11A2 : 233 3418430ms.1 +2180 pid:900 Answer 3200 active'
-_TELE_RE = re.compile(r"Tele (\S+?):?\s+\((\d+)\)(?:\s+\[([\d]+)\])?")
+# The Tele line's bracket is richer than the format legend admits: real
+# 15.0 output prints [0/3/0.18] (controller.timeslot), not a bare [18].
+_TELE_RE = re.compile(r"Tele (\S+?):?\s+\((\d+)\)(?:\s+\[([\d/.]+)\])?")
 _IP_RE = re.compile(r"^\s*IP\s+(\d+\.\d+\.\d+\.\d+):(\d+)")
 _DUR_RE = re.compile(r"dur (\d+:\d+:\d+)")
 
@@ -88,8 +90,11 @@ def parse_active_brief(text):
         t = _TELE_RE.search(s)
         if t:
             cur["tele_port"] = t.group(1)
-            if t.group(3):
-                cur["ts"] = int(t.group(3))
+            ch = t.group(3)
+            if ch:
+                # '[0/3/0.18]' or plain '[18]' — timeslot is the last piece
+                cur["ts"] = int(ch.rsplit(".", 1)[-1]) if "." in ch \
+                    else int(ch)
             elif "." in t.group(1).split(":")[-1]:
                 # port spelled 0/3/0:23.18 — suffix is the timeslot
                 cur["ts"] = int(t.group(1).rsplit(".", 1)[1])
