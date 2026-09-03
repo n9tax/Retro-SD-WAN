@@ -601,32 +601,6 @@ def api_linkstate_clear():
     return jsonify({"ok": True})
 
 
-@app.route("/api/trunk/activity")
-def api_trunk_activity():
-    """PRI timeslot occupancy with the call on each slot, plus every
-    active call leg — who's talking to whom over what path."""
-    dev = req_device("router")
-    sess = hub.session(dev)
-    svc = trunkmod.parse_isdn_service(
-        sess.run("show isdn service", timeout=45))
-    legs = trunkmod.parse_active_brief(
-        sess.run("show call active voice brief", timeout=45))
-    asm = trunkmod.assemble(legs, svc["port"])
-    slots = []
-    for ts, c in sorted(svc["channels"].items()):
-        if not c["in_service"]:
-            continue
-        call = asm["slots"].get(ts)
-        slots.append({"ts": ts, "busy": c["busy"],
-                      "call": call and {
-                          "calling": call["calling"],
-                          "called": call["called"],
-                          "dur": call["dur"],
-                          "dir": call.get("trunk_dir")}})
-    return jsonify({"port": svc["port"], "slots": slots,
-                    "calls": asm["calls"]})
-
-
 # ---------------- DNS server ----------------
 
 @app.route("/api/dns")
@@ -2185,6 +2159,21 @@ def api_phones_status():
         busy = phonesmod.busy_channels_from_call_summary(call_states, ctrl["id"])
         pri_slots = {"controller": ctrl["id"],
                      "slots": phonesmod.pri_slot_map(ctrl, isdn, busy)}
+        # somebody's on the trunk — one extra command tells us who
+        if any(s["busy"] and s["kind"] == "b" for s in pri_slots["slots"]):
+            try:
+                legs = trunkmod.parse_active_brief(
+                    sess.run("show call active voice brief", timeout=30))
+                asm = trunkmod.assemble(legs, ctrl["id"])
+                for s in pri_slots["slots"]:
+                    c = asm["slots"].get(s["n"])
+                    if c and s["kind"] == "b":
+                        s["call"] = {"calling": c["calling"],
+                                     "called": c["called"],
+                                     "dir": c.get("trunk_dir"),
+                                     "dur": c["dur"]}
+            except Exception:
+                pass       # occupancy still shows; numbers are best-effort
 
     # opportunistic sweep of recent history: feeds the dashboard ticker AND
     # keeps the billing store current while anyone watches the dashboard

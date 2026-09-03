@@ -245,11 +245,10 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
 .rt-table td, .rt-table th { padding: 3px 10px; }
 #pt-table input { padding: 2px 6px; }
 
-/* trunk timeslot strip */
-.ta-slots { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.ta-slot { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px;
-           min-width: 7.5em; background: var(--panel2); }
-.ta-slot .ts { color: var(--dim); font-size: 0.85em; }
-.ta-slot.busy { border-color: var(--green); }
-.ta-slot.busy .ts { color: var(--green); }
-.ta-slot .who { font-size: 0.95em; margin: 2px 0; }
+/* in-call timeslot: caller over callee inside the green box */
+.slot.call { aspect-ratio: auto; min-height: 40px; line-height: 1.2;
+             padding: 3px 1px; min-width: 0; }
+.slot.call .cnum { display: block; max-width: 100%; font-size: 8px;
+                   font-weight: 700; overflow: hidden;
+                   text-overflow: ellipsis; white-space: nowrap; }
+.slot.call .carr { display: block; font-size: 7px; line-height: 1.1; opacity: .75; }

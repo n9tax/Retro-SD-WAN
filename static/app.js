@@ -1460,6 +1460,16 @@ async function loadExtGrid() {
         : s.kind === "b" ? (s.busy ? "busyb" : "b") : "";
       const lab = s.kind === "data" ? "P" : s.kind === "dchan" ? "D"
         : s.kind === "b" ? (s.busy ? "●" : "B") : "";
+      if (s.call) {
+        // in-call slot: caller stacked over callee, arrow showing the flow
+        const t = `timeslot ${s.n} — ${s.call.calling || "?"} to ${s.call.called || "?"}`
+          + (s.call.dur ? ` — ${s.call.dur}` : "");
+        return `<div class="slot busyb call" title="${t}">
+          <small class="cnum">${s.call.calling || "?"}</small>
+          <span class="carr">▼</span>
+          <small class="cnum">${s.call.called || "?"}</small>
+        </div>`;
+      }
       return `<div class="slot ${cls}" title="timeslot ${s.n} — ${s.kind}${s.busy && s.kind === "b" ? " (in call)" : ""}">${s.n}<small>${lab}</small></div>`;
     }).join("");
   } else {
@@ -3308,43 +3318,3 @@ $("#dns-test-go").addEventListener("click", (e) =>
   })
 );
 
-// ---------- trunk activity: who's on which timeslot ----------
-let TA_BUSY = false;
-function renderTrunkActivity(d) {
-  const panel = $("#trunk-act-panel");
-  if (!d.slots?.length) { panel.hidden = true; return; }
-  panel.hidden = false;
-  const used = d.slots.filter((s) => s.busy).length;
-  $("#ta-port").textContent =
-    `PRI ${d.port || ""} — ${used}/${d.slots.length} timeslot(s) in use`;
-  $("#ta-slots").innerHTML = d.slots.map((s) => `
-    <div class="ta-slot ${s.busy ? "busy" : ""}">
-      <div class="ts mono">ts ${s.ts}</div>
-      ${s.call
-        ? `<div class="who mono">${s.call.dir === "in" ? "▼ " : s.call.dir === "out" ? "▲ " : ""}${s.call.calling || "?"} → ${s.call.called || "?"}</div>
-           <div class="hint">${s.call.dur || ""}</div>`
-        : `<div class="hint">${s.busy ? "busy" : "idle"}</div>`}
-    </div>`).join("");
-  const calls = d.calls || [];
-  $("#ta-calls").hidden = !calls.length;
-  $("#ta-calls tbody").innerHTML = calls.map((c) => `<tr>
-    <td class="mono">${c.calling || "?"}</td>
-    <td class="mono">${c.called || "?"}</td>
-    <td>${c.dur || ""}</td><td>${c.state || ""}</td>
-    <td class="mono">${c.legs.map((l) =>
-        (l.port ? l.port + (l.ts != null ? " ts" + l.ts : "")
-                : l.ip ? "SIP " + l.ip : "peer " + l.pid))
-      .join(" ⇄ ")}</td>
-  </tr>`).join("");
-}
-async function taTick() {
-  if (TA_BUSY || !DEVICE || document.hidden) return;
-  if (!$("#tab-dashboard").classList.contains("active")) return;
-  if (deviceRole() !== "router") { $("#trunk-act-panel").hidden = true; return; }
-  if (!$("#ext-auto").checked) return;
-  TA_BUSY = true;
-  try { renderTrunkActivity(await api("/api/trunk/activity")); }
-  catch { /* quiet — the trunk poll must never nag */ }
-  finally { TA_BUSY = false; }
-}
-setInterval(taTick, 8000);
