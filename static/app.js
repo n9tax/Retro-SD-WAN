@@ -1461,13 +1461,18 @@ async function loadExtGrid() {
       const lab = s.kind === "data" ? "P" : s.kind === "dchan" ? "D"
         : s.kind === "b" ? (s.busy ? "●" : "B") : "";
       if (s.call) {
-        // in-call slot: caller stacked over callee, arrow showing the flow
+        // in-call slot: our line on top, far end below; the arrow points
+        // from caller to callee, so inbound calls point up at us
+        const inbound = s.call.dir === "in";
+        const top = (inbound ? s.call.called : s.call.calling) || "?";
+        const bot = (inbound ? s.call.calling : s.call.called) || "?";
         const t = `timeslot ${s.n} — ${s.call.calling || "?"} to ${s.call.called || "?"}`
+          + (inbound ? " (inbound)" : s.call.dir === "out" ? " (outbound)" : "")
           + (s.call.dur ? ` — ${s.call.dur}` : "");
         return `<div class="slot busyb call" title="${t}">
-          <small class="cnum${(s.call.calling || "").length > 6 ? " long" : ""}">${s.call.calling || "?"}</small>
-          <span class="carr">▼</span>
-          <small class="cnum${(s.call.called || "").length > 6 ? " long" : ""}">${s.call.called || "?"}</small>
+          <small class="cnum${top.length > 6 ? " long" : ""}">${top}</small>
+          <span class="carr">${inbound ? "▲" : "▼"}</span>
+          <small class="cnum${bot.length > 6 ? " long" : ""}">${bot}</small>
         </div>`;
       }
       return `<div class="slot ${cls}" title="timeslot ${s.n} — ${s.kind}${s.busy && s.kind === "b" ? " (in call)" : ""}">${s.n}<small>${lab}</small></div>`;
