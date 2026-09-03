@@ -246,9 +246,10 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
 #pt-table input { padding: 2px 6px; }
 
 /* in-call timeslot: caller over callee inside the green box */
-.slot.call { aspect-ratio: auto; min-height: 40px; line-height: 1.2;
-             padding: 3px 1px; min-width: 0; }
-.slot.call .cnum { display: block; max-width: 100%; font-size: 8px;
+.slot.call { aspect-ratio: auto; min-height: 48px; line-height: 1.25;
+             padding: 4px 1px; min-width: 0; }
+.slot.call .cnum { display: block; max-width: 100%; font-size: 13px;
                    font-weight: 700; overflow: hidden;
                    text-overflow: ellipsis; white-space: nowrap; }
-.slot.call .carr { display: block; font-size: 7px; line-height: 1.1; opacity: .75; }
+.slot.call .cnum.long { font-size: 9.5px; letter-spacing: -0.3px; }
+.slot.call .carr { display: block; font-size: 9px; line-height: 1.1; opacity: .8; }

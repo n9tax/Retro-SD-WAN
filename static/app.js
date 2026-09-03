@@ -1465,9 +1465,9 @@ async function loadExtGrid() {
         const t = `timeslot ${s.n} — ${s.call.calling || "?"} to ${s.call.called || "?"}`
           + (s.call.dur ? ` — ${s.call.dur}` : "");
         return `<div class="slot busyb call" title="${t}">
-          <small class="cnum">${s.call.calling || "?"}</small>
+          <small class="cnum${(s.call.calling || "").length > 6 ? " long" : ""}">${s.call.calling || "?"}</small>
           <span class="carr">▼</span>
-          <small class="cnum">${s.call.called || "?"}</small>
+          <small class="cnum${(s.call.called || "").length > 6 ? " long" : ""}">${s.call.called || "?"}</small>
         </div>`;
       }
       return `<div class="slot ${cls}" title="timeslot ${s.n} — ${s.kind}${s.busy && s.kind === "b" ? " (in call)" : ""}">${s.n}<small>${lab}</small></div>`;
