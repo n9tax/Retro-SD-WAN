@@ -252,4 +252,4 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
                    font-weight: 700; overflow: hidden;
                    text-overflow: ellipsis; white-space: nowrap; }
 .slot.call .cnum.long { font-size: 9.5px; letter-spacing: -0.3px; }
-.slot.call .carr { display: block; font-size: 9px; line-height: 1.1; opacity: .8; }
+.slot.call .carr { display: block; font-size: 18px; line-height: 1; opacity: .85; }
