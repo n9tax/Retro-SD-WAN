@@ -188,3 +188,28 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   at one point. Identify by reading, then `clear line <n>` the stale
   vtys. The 3850's ssh client CANNOT reach the 2851 (no cipher overlap:
   3850 offers CTR only, 2851 CBC only), so it is not a way in.
+
+## USR/3Com Total Control (role "tc") — router/totalcontrol.py
+- Joseph's chassis: HiPer ARC (gateway) + HiPer DSP (T1/PRI span + 24
+  modems on one card) + NMC in slot 17, reached over Ethernet. Docs and
+  firmware live in /run/media/josephk/Cloud/Retro-Computing/USR_3Com_Total_Control
+  (Netserver_firmware/ is NETServer-PRI code — NOT this chassis).
+- Two planes: HiPer ARC telnet CLI (`HiPer>>`, user `adm` no password
+  by default, QuickSetup suggests `administrator`) owns PPP users, IP
+  pools, `list connections`. The NMC is the ONLY SNMP agent for the DSP
+  and spans (SNMPv1, net-snmp CLI, enterprise 1.3.6.1.4.1.429). Modem
+  rows are indexed by entity = 1000*slot + channel; timeslots by
+  (span entity, ts). Enum tables in tc_mibdata.py are GENERATED from the
+  NMC 8.7.3 MIBs — regenerate, don't hand-edit.
+- ARC quirks the session handles: silent on success, `ERROR - ...` on
+  failure; pager `-- More --` is wiped with spaces so answer each one
+  ONCE (a second ESC corrupts the next command); never send a CR into a
+  fresh telnet Login: (it becomes an empty username); ALWAYS `logout` —
+  the ARC can't clear an abandoned telnet session without a reboot.
+- Unlike RouterSession, ArcSession DECLINES confirmations: `delete
+  configuration` wipes the card behind an undocumented prompt. Blocked
+  outright: delete configuration/file, reboot, reset, kill, format.
+- NMC command tables need Function + Force in ONE SET PDU.
+- Parsers were built from the 4.1/4.5 manuals + usr-tc list samples and
+  tested against a fake ARC and an snmpd serving NMC OIDs — NOT yet
+  against the real chassis. First contact: diff real output vs parsers.

@@ -33,6 +33,8 @@
   <button data-tab="phones" data-roles="router">Phones</button>
   <button data-tab="ports" data-roles="router">Voice Ports</button>
   <button data-tab="ivr" data-roles="router">IVR / Audio</button>
+  <button data-tab="tc" data-roles="tc">Chassis</button>
+  <button data-tab="tcusers" data-roles="tc">Dial-in</button>
   <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
   <button data-tab="unifi" data-roles="unifi">Ports &amp; Devices</button>
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
@@ -42,9 +44,9 @@
   <button data-tab="security" data-roles="router,switch">Security</button>
   <button data-tab="switch" data-roles="switch">Switch Ports</button>
   <button data-tab="billing" data-roles="router">Billing</button>
-  <button data-tab="console" data-roles="router,switch">Console</button>
+  <button data-tab="console" data-roles="router,switch,tc">Console</button>
   <button data-tab="config" data-roles="router,switch">Raw Config</button>
-  <button data-tab="settings" data-roles="router,switch,unifi">Devices</button>
+  <button data-tab="settings" data-roles="router,switch,unifi,tc">Devices</button>
 </nav>
 
 <main>
@@ -315,6 +317,98 @@
         <button id="dns-test-go" class="small">Resolve from the router</button>
       </div>
       <pre id="dns-test-out" class="mono-block" hidden></pre>
+    </div>
+  </section>
+
+  <section id="tab-tc" class="tab">
+    <div class="panel">
+      <h2>Total Control chassis
+        <span class="right">
+          <span id="tc-sys" class="hint" style="margin:0"></span>
+          <button id="tc-refresh" class="small">&#8635;</button>
+        </span>
+      </h2>
+      <div id="tc-health" class="tc-health"></div>
+      <div id="tc-slots" class="tc-slots"></div>
+      <p id="tc-chassis-err" class="hint" hidden></p>
+    </div>
+    <div class="panel">
+      <h2>Modems
+        <span class="right">
+          <span id="tc-mdm-sum" class="hint" style="margin:0"></span>
+          <label class="checkbox" style="font-weight:normal">
+            <input id="tc-auto" type="checkbox" checked> live</label>
+        </span>
+      </h2>
+      <div id="tc-modems"></div>
+      <div class="legend">
+        <span><i class="sw" style="background:#19e05e"></i>online</span>
+        <span><i class="sw" style="background:#e8a33d"></i>ringing / negotiating</span>
+        <span><i class="sw free"></i>idle</span>
+        <span><i class="sw" style="background:#ff3b30"></i>busied out / fault</span>
+        <span class="hint" style="margin:0">— click a modem for hang up / reset</span>
+      </div>
+      <div id="tc-mdm-edit" class="alloc" hidden>
+        <span class="tag mono" id="tc-mdm-name"></span>
+        <span id="tc-mdm-info" class="hint" style="margin:0"></span>
+        <button id="tc-mdm-hangup" class="small">Hang up call</button>
+        <button id="tc-mdm-reset" class="small danger">Reset modem</button>
+        <button id="tc-mdm-close" class="small">Close</button>
+      </div>
+      <p id="tc-mdm-err" class="hint" hidden></p>
+    </div>
+    <div class="panel" id="tc-span-panel" hidden>
+      <h2>Span timeslots</h2>
+      <div id="tc-spans"></div>
+      <p class="hint">Click a timeslot to busy it out or return it to service.
+        Soft busy-out waits for the call to end; hard drops it now.</p>
+    </div>
+  </section>
+
+  <section id="tab-tcusers" class="tab">
+    <div class="panel">
+      <h2>Connected now <button id="tcu-refresh" class="small">&#8635;</button></h2>
+      <table id="tcu-conn">
+        <thead><tr><th>Modem</th><th>User</th><th>Type</th><th>Protocol</th><th>Since</th><th>Link</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Dial-in users <span id="tcu-count" class="hint" style="margin:0"></span></h2>
+      <table id="tcu-users">
+        <thead><tr><th>User</th><th>Type</th><th>Network</th><th>Status</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="form-row">
+        <label>User <input id="tcu-name" placeholder="vcf01" style="width:9em"></label>
+        <label>Password <input id="tcu-pw" placeholder="retro123" style="width:9em"></label>
+        <label>Type <select id="tcu-type">
+          <option value="network">network (PPP dial-in)</option>
+          <option value="login">login (shell)</option>
+          <option value="network,login">both</option>
+          <option value="login,manage">admin (CLI)</option>
+        </select></label>
+        <button id="tcu-add" class="accent small">Add user</button>
+      </div>
+      <p class="hint">Changes are saved to the HiPer ARC's flash automatically (<span class="mono">save all</span>).</p>
+      <pre id="tcu-out" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
+      <h2>IP address pools</h2>
+      <div id="tcu-pools"></div>
+      <div class="form-row">
+        <label>Name <input id="tcp-name" placeholder="dialin" style="width:8em"></label>
+        <label>First address <input id="tcp-start" placeholder="172.24.9.200" style="width:10em"></label>
+        <label>Size <input id="tcp-size" type="number" min="1" max="4096" placeholder="24" style="width:5em"></label>
+        <button id="tcp-add" class="accent small">Add pool</button>
+      </div>
+      <pre id="tcp-out" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
+      <h2>Admin sessions on the ARC</h2>
+      <p class="hint">Includes this app's own telnet session. The ARC can't clear an
+        abandoned telnet session without a reboot, so the app always logs out cleanly.</p>
+      <div id="tcu-sessions" class="hint"></div>
     </div>
   </section>
 

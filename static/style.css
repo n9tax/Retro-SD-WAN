@@ -253,3 +253,38 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
                    text-overflow: ellipsis; white-space: nowrap; }
 .slot.call .cnum.long { font-size: 9.5px; letter-spacing: -0.3px; }
 .slot.call .carr { display: block; font-size: 18px; line-height: 1; opacity: .85; }
+
+/* ---------- Total Control ---------- */
+.tc-health { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.tc-pill { border: 1px solid var(--line); border-radius: 12px; padding: 2px 10px;
+           font-size: 12px; background: var(--panel2); }
+.tc-pill.good { border-color: var(--green); color: var(--green); }
+.tc-pill.warn { border-color: var(--accent); color: var(--accent); }
+.tc-pill.bad  { border-color: var(--red); color: var(--red); }
+.tc-slots { display: grid; grid-template-columns: repeat(17, minmax(0, 1fr)); gap: 4px; }
+.tc-slot { border: 1px solid var(--line); border-radius: 4px; padding: 4px 3px;
+           min-height: 86px; background: var(--panel2); font-size: 11px;
+           overflow: hidden; word-break: break-word; }
+.tc-slot.full { border-color: var(--pri, #4a7fb5); }
+.tc-slot.bad  { border-color: var(--red); }
+.tc-slot .n { color: var(--dim); font-size: 10px; }
+.tc-slot .c { font-weight: 600; margin: 2px 0; line-height: 1.2; }
+.tc-mdm-row { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+.tc-mdm-row .lab { width: 5.5em; flex: none; padding-top: 6px; }
+.tc-mdm-row .slot-grid { flex: 1; margin: 0; }
+.tc-mdm-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; flex: 1; }
+.tc-mdm { border: 1px solid var(--line); border-radius: 4px; padding: 3px 4px;
+          background: var(--panel2); min-height: 46px; cursor: pointer;
+          font-size: 11px; overflow: hidden; }
+.tc-mdm .ch { color: var(--dim); font-size: 10px; }
+.tc-mdm .who, .tc-mdm .sp { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-mdm .who { font-weight: 700; }
+.tc-mdm.online { background: #19e05e; border-color: #19e05e; color: #03210e; }
+.tc-mdm.online .ch { color: #03210e; }
+.tc-mdm.busy { border-color: var(--accent); color: var(--accent); }
+.tc-mdm.out, .tc-mdm.fault { border-color: var(--red); color: var(--red); }
+.slot.tc-out { background: #3a1d1d; border-color: var(--red); color: #f2c0c0; }
+@media (max-width: 900px) {
+  .tc-slots { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .tc-mdm-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}

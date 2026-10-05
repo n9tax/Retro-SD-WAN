@@ -42,6 +42,7 @@ from router import routing as routingmod
 from router import dns as dnsmod
 from router import monitor as monitormod
 from router import trunkview as trunkmod
+from router import totalcontrol as tcmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -159,7 +160,10 @@ class DeviceHub:
         with self.lock:
             if dev_id not in self.sessions:
                 self.device_conf(dev_id)  # validate id
-                self.sessions[dev_id] = RouterSession(
+                conf = self.device_conf(dev_id)
+                cls = (tcmod.ArcSession if conf.get("role") == "tc"
+                       else RouterSession)
+                self.sessions[dev_id] = cls(
                     lambda d=dev_id: self.device_conf(d))
             return self.sessions[dev_id]
 
@@ -231,6 +235,9 @@ _LOGLINE_RE = re.compile(r"^\*\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}")
 
 
 def refresh_state(dev_id):
+    if hub.device_conf(dev_id).get("role") == "tc":
+        raise ValidationError("the Total Control has no running-config to "
+                              "refresh — its tabs read the chassis live")
     session = hub.session(dev_id)
     raw = session.run("show running-config", timeout=240)
     # async console log lines can interleave with the transfer; drop them
@@ -257,6 +264,11 @@ def api_error(e, code=500):
 
 @app.errorhandler(RouterError)
 def _router_err(e):
+    return api_error(e, 502)
+
+
+@app.errorhandler(tcmod.TcError)
+def _tc_err(e):
     return api_error(e, 502)
 
 
@@ -331,6 +343,15 @@ def api_state():
                         "options": {}})
     conf = hub.device_conf(dev)
     sess = hub.sessions.get(dev)
+    if conf.get("role") == "tc":
+        return jsonify({
+            "device": dev, "role": "tc", "name": conf["name"],
+            "connected": bool(sess and sess.connected),
+            "transport": sess.describe() if sess else "disconnected",
+            "last_error": sess.last_error if sess else None,
+            "hostname": (sess.hostname if sess else None) or conf["name"],
+            "version": "", "uptime": "", "last_refresh": None,
+            "summary": None, "options": {}})
     st = hub.dev_state(dev)
     parsed = st["parsed"]
     summary = None
@@ -411,6 +432,8 @@ def api_config_edit():
 @app.route("/api/save", methods=["POST"])
 def api_save():
     dev = req_device()
+    if hub.device_conf(dev).get("role") == "tc":
+        return api_tc_save()
     ok = hub.session(dev).save_config()
     return jsonify({"ok": ok})
 
@@ -421,6 +444,10 @@ def api_command():
     cmd = (request.json or {}).get("command", "").strip()
     if not cmd:
         return api_error("empty command", 400)
+    if hub.device_conf(dev).get("role") == "tc" and tcmod.arc_blocked(cmd):
+        return api_error(f"blocked: '{tcmod.arc_blocked(cmd)}' wipes, reboots "
+                         "or drops every call on the HiPer ARC — use its "
+                         "console for that", 400)
     if cmd.lower().startswith(("reload", "erase", "format", "delete /force")):
         return api_error("blocked: use the console cable for destructive "
                          f"commands like {cmd.split()[0]!r}", 400)
@@ -561,6 +588,163 @@ def api_ospf_status():
         "interfaces": sess.run("show ip ospf interface brief", timeout=60),
         "routes": sess.run("show ip route ospf", timeout=60),
     })
+
+
+# ---------------- USR / 3Com Total Control ----------------
+# HiPer ARC (telnet CLI) owns PPP users/pools/sessions; the NMC (SNMPv1)
+# owns slot inventory and every modem / timeslot's live state.
+
+def _tc_nmc(dev):
+    n = hub.device_conf(dev).get("nmc") or {}
+    if not n.get("host"):
+        return None
+    return tcmod.NmcClient(n["host"], n.get("community") or "public",
+                           n.get("write_community") or "private")
+
+
+def _tc_nmc_required(dev):
+    nmc = _tc_nmc(dev)
+    if nmc is None:
+        raise ValidationError("no NMC address configured for this chassis "
+                              "(Devices tab)")
+    return nmc
+
+
+@app.route("/api/tc/chassis")
+def api_tc_chassis():
+    """Slot inventory + power/fans/temperature from the NMC; the ARC's own
+    `list chassis` and `show system` alongside (or instead, if no NMC)."""
+    dev = req_device("tc")
+    out = {"nmc": None, "nmc_error": None, "arc": None, "arc_error": None}
+    nmc = _tc_nmc(dev)
+    if nmc:
+        try:
+            out["nmc"] = tcmod.inventory(nmc)
+        except tcmod.TcError as e:
+            out["nmc_error"] = str(e)
+    else:
+        out["nmc_error"] = "no NMC address configured"
+    try:
+        sess = hub.session(dev)
+        out["arc"] = {
+            "system": tcmod.parse_kv(sess.run("show system", timeout=30)),
+            "chassis": tcmod.parse_chassis(sess.run("list chassis", timeout=30)),
+            "interfaces": tcmod.parse_interfaces(
+                sess.run("list interfaces", timeout=45)),
+        }
+    except (tcmod.TcError, RouterError) as e:
+        out["arc_error"] = str(e)
+    return jsonify(out)
+
+
+@app.route("/api/tc/modems")
+def api_tc_modems():
+    """Every modem channel + timeslot, live from the NMC, with the ARC's
+    connection table merged in (user / PPP / start time per slot:mod)."""
+    dev = req_device("tc")
+    out = {"modems": [], "spans": [], "connections": [],
+           "nmc_error": None, "arc_error": None}
+    nmc = _tc_nmc(dev)
+    if nmc:
+        try:
+            out["modems"] = tcmod.modems(nmc)
+            out["spans"] = tcmod.timeslots(nmc)
+        except tcmod.TcError as e:
+            out["nmc_error"] = str(e)
+    else:
+        out["nmc_error"] = "no NMC address configured"
+    try:
+        out["connections"] = tcmod.parse_connections(
+            hub.session(dev).run("list connections", timeout=45))
+    except (tcmod.TcError, RouterError) as e:
+        out["arc_error"] = str(e)
+    byport = {(c["slot"], c["mod"]): c for c in out["connections"]}
+    for m in out["modems"]:
+        c = byport.get((m["slot"], m["channel"]))
+        if c:
+            m["arc"] = c
+            m["user"] = m["user"] or c["user"]
+    return jsonify(out)
+
+
+@app.route("/api/tc/users")
+def api_tc_users():
+    dev = req_device("tc")
+    sess = hub.session(dev)
+    return jsonify({
+        "users": tcmod.parse_users(sess.run("list users", timeout=45)),
+        "sessions": tcmod.parse_sessions(sess.run("list sessions", timeout=30)),
+        "pools": tcmod.parse_table(sess.run("list ip pools", timeout=30)),
+    })
+
+
+def _tc_apply(dev, cmds, save):
+    sess = hub.session(dev)
+    results, errors = sess.apply_config(cmds)
+    if save and not errors:
+        results.append({"command": "save all",
+                        "output": sess.run("save all", timeout=90)})
+    return jsonify({"ok": not errors, "commands": cmds + (["save all"] if save and not errors else []),
+                    "results": results, "errors": errors})
+
+
+@app.route("/api/tc/users", methods=["POST"])
+def api_tc_users_post():
+    dev = req_device("tc")
+    b = request.json or {}
+    cmds = tcmod.user_commands(b.get("action"), b.get("name"),
+                               b.get("password"), b.get("types"))
+    # disconnect is momentary; everything else is a table change to keep
+    return _tc_apply(dev, cmds, save=b.get("action") != "disconnect")
+
+
+@app.route("/api/tc/pools", methods=["POST"])
+def api_tc_pools_post():
+    dev = req_device("tc")
+    b = request.json or {}
+    cmds = tcmod.pool_commands(b.get("action"), b.get("name"),
+                               b.get("start"), b.get("size"))
+    return _tc_apply(dev, cmds, save=True)
+
+
+@app.route("/api/tc/modem", methods=["POST"])
+def api_tc_modem():
+    """hangup = ARC drops the call, port stays up. reset = NMC software
+    reset of that one DSP channel (for a wedged modem)."""
+    dev = req_device("tc")
+    b = request.json or {}
+    slot, chan = int(b.get("slot", 0)), int(b.get("channel", 0))
+    if b.get("action") == "hangup":
+        return _tc_apply(dev, tcmod.hangup_command(slot, chan), save=False)
+    if b.get("action") == "reset":
+        tcmod.modem_reset(_tc_nmc_required(dev), slot, chan)
+        return jsonify({"ok": True})
+    return api_error("action must be hangup or reset", 400)
+
+
+@app.route("/api/tc/timeslot", methods=["POST"])
+def api_tc_timeslot():
+    dev = req_device("tc")
+    b = request.json or {}
+    tcmod.ds0_command(_tc_nmc_required(dev), b.get("span_entity"),
+                      b.get("ts"), b.get("action"))
+    return jsonify({"ok": True})
+
+
+@app.route("/api/tc/save", methods=["POST"])
+def api_tc_save():
+    """ARC `save all` + NMC saveToNvram (its per-slot config cache)."""
+    dev = req_device("tc")
+    out = {"arc": None, "nmc": None}
+    out["arc"] = hub.session(dev).save_config()
+    nmc = _tc_nmc(dev)
+    if nmc:
+        try:
+            tcmod.nmc_save(nmc)
+            out["nmc"] = True
+        except tcmod.TcError as e:
+            out["nmc"] = str(e)
+    return jsonify(out)
 
 
 # ---------------- link state / events ----------------
