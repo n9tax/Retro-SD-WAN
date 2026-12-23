@@ -68,9 +68,15 @@ def parse_vlan_brief(text):
     return vlans
 
 
+# CDP reports long interface names, LLDP short ones; the map matches the two
+# after running both through short_ifname, so every family needs an entry.
 _IF_SHORT = [("GigabitEthernet", "Gi"), ("TenGigabitEthernet", "Te"),
              ("FastEthernet", "Fa"), ("TwoGigabitEthernet", "Tw"),
-             ("Port-channel", "Po")]
+             ("TwentyFiveGigE", "Twe"), ("FortyGigabitEthernet", "Fo"),
+             ("HundredGigE", "Hu"), ("AppGigabitEthernet", "Ap"),
+             ("Port-channel", "Po"), ("Ethernet", "Eth"),
+             ("Serial", "Se"), ("Loopback", "Lo"), ("Tunnel", "Tu"),
+             ("Multilink", "Mu"), ("Dialer", "Di")]
 
 
 def short_ifname(name):

@@ -91,10 +91,11 @@ def parse_active_brief(text):
         if t:
             cur["tele_port"] = t.group(1)
             ch = t.group(3)
-            if ch:
-                # '[0/3/0.18]' or plain '[18]' — timeslot is the last piece
-                cur["ts"] = int(ch.rsplit(".", 1)[-1]) if "." in ch \
-                    else int(ch)
+            # '[0/3/0.18]' or plain '[18]' — timeslot is the last piece; an
+            # analog port has none ('[0/0/0]')
+            last = ch.rsplit(".", 1)[-1] if ch else ""
+            if last.isdigit():
+                cur["ts"] = int(last)
             elif "." in t.group(1).split(":")[-1]:
                 # port spelled 0/3/0:23.18 — suffix is the timeslot
                 cur["ts"] = int(t.group(1).rsplit(".", 1)[1])

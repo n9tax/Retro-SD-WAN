@@ -12,6 +12,18 @@ from .transport import SerialTransport, TelnetTransport, SSHTransport
 
 # Matches the tail of the buffer when the router is sitting at a prompt.
 PROMPT_RE = re.compile(r"([\w.\-]+)(\((?:config[^)]*|[\w-]+)\))?([#>])\s*$")
+SSH_FIRST_PROMPT = 30   # s — key exchange on an old switch + a slow TACACS add up
+
+
+def ssh_silence(transport):
+    """Why an ssh session produced nothing at all. ssh's own debug log says
+    how far it got: a path-MTU black hole stalls the key exchange, a slow
+    AAA server the password check, a banner/menu the prompt (these all
+    looked the same — "nothing came back" — before, and the MTU guess was
+    wrong for two devices that PuTTY reached fine)."""
+    why = getattr(transport, "stall_reason", None)
+    return "no answer over ssh: " + (why() if why else "nothing came back")
+
 MORE_RE = re.compile(r"--\s?[Mm]ore\s?--\s*$")
 # [confirm], [yes/no]:, default-answer prompts like "delete all entries? [no]:",
 # and filename prompts like "Create directory filename [media]?"
@@ -44,6 +56,10 @@ class RouterSession:
         self.hostname = None
         self.last_error = None
         self._prompt_re = None  # hostname-anchored prompt, set after sync
+        # "" in exec, "(config)" / "(config-if)" ... otherwise — read off every
+        # prompt. The Console tab can leave the shared session in config mode
+        # ("conf t"), and the app's own show commands must still work there.
+        self.mode = ""
 
     # ---------- connection ----------
 
@@ -65,6 +81,9 @@ class RouterSession:
                     self.transport = TelnetTransport(
                         t.get("host", "172.24.9.1"), int(t.get("port", 23)))
                 elif kind == "ssh":
+                    if not cfg.get("login_password"):
+                        raise RouterError("ssh needs a login — set the username "
+                                          "and login password on the Devices tab")
                     t = cfg.get("ssh") or {}
                     host = t.get("host") or cfg.get("telnet", {}).get(
                         "host", "172.24.9.1")
@@ -127,6 +146,8 @@ class RouterSession:
                     return text
             else:
                 time.sleep(0.03)
+        if not bytes(buf).strip() and getattr(self.transport, "name", "") == "ssh":
+            raise RouterError(ssh_silence(self.transport))
         raise RouterError(
             "timeout waiting for router prompt; last output:\n"
             + buf[-400:].decode("ascii", "replace"))
@@ -168,7 +189,12 @@ class RouterSession:
         head, m = self._find_prompt(text)
         if self._prompt_re is None:
             self._set_hostname(m.group(1))
+        self.mode = m.group(2) or ""
         return head, m
+
+    def _leave_config(self):
+        if self.mode:
+            self._exec_raw("end", timeout=10)
 
     # ---------- session management ----------
 
@@ -188,13 +214,19 @@ class RouterSession:
         self._write(b"\r")
 
         sent_enable = False
+        first = getattr(self.transport, "name", "") == "ssh"
         for _attempt in range(8):
+            # over ssh the first answer only comes after key exchange + login
             text = self._read_until(
                 lambda t: self._find_prompt(t)[1]
                 or re.search(r"[UuPp](sername|assword):\s*$", t[-80:]),
-                timeout=10)
+                timeout=SSH_FIRST_PROMPT if first else 10)
+            first = False
             tail = text[-160:]
             if re.search(r"[Uu]sername:\s*$", tail):
+                if not cfg.get("login_username"):
+                    raise RouterError("the device asks for a username — set one "
+                                      "on the Devices tab")
                 self._write(cfg.get("login_username", "").encode() + b"\r")
                 continue
             if re.search(r"[Pp]assword:\s*$", tail):
@@ -234,16 +266,23 @@ class RouterSession:
 
     # ---------- public API ----------
 
-    def run(self, command, timeout=30):
-        """Run one exec-mode command with automatic reconnect on failure."""
+    def run(self, command, timeout=30, verbatim=False):
+        """Run one exec-mode command with automatic reconnect on failure.
+        In config mode it goes out as `do <command>`, so a config session
+        someone opened from the Console stays where it is. verbatim: send
+        exactly what was typed (the Console itself)."""
+        def line():
+            if self.mode and not verbatim and not command.startswith("do "):
+                return "do " + command
+            return command
         with self.lock:
             self.ensure_connected()
             try:
-                return self._exec_raw(command, timeout)
+                return self._exec_raw(line(), timeout)
             except (RouterError, ConnectionError, OSError):
                 # One retry after a full resync (line noise, dropped telnet...)
                 self.connect()
-                return self._exec_raw(command, timeout)
+                return self._exec_raw(line(), timeout)
 
     def run_many(self, commands, timeout=30):
         with self.lock:
@@ -255,6 +294,8 @@ class RouterSession:
         with self.lock:
             self.ensure_connected()
             try:
+                # never apply into whatever sub-mode the Console left behind
+                self._leave_config()
                 self._exec_raw("configure terminal", timeout=10)
             except (RouterError, ConnectionError, OSError):
                 # dead transport (vty idle timeout, dropped ssh) — resync
@@ -293,6 +334,7 @@ class RouterSession:
     def save_config(self):
         with self.lock:
             self.ensure_connected()
+            self._leave_config()          # write memory is exec-only
             self.transport.read_available()
             self._write(b"write memory\r")
             text = self._read_until(

@@ -7,18 +7,24 @@ provisioning, call routing, ethernet/VLAN management, switch port + PoE
 control, and call-history collection for simulated billing.
 """
 import atexit
-import base64
 import functools
+import hashlib
+import hmac
 import json
+import math
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
 
-from flask import Flask, jsonify, request, send_file, send_from_directory, Response
+from flask import (Flask, jsonify, request, send_file, send_from_directory,
+                   Response, redirect, session)
 
 from router.session import RouterSession, RouterError
 from router.parser import parse_running_config
@@ -27,8 +33,13 @@ from router.generate import (generate_t1_commands, generate_dial_peer_commands,
                              generate_plar_commands,
                              ValidationError,
                              DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
+from router import auth as authmod
+from router import backup as backupmod
 from router import cdr as cdrmod
+from router import history as historymod
 from router import netmap as netmapmod
+from router import snmp as snmpmod
+from router import traffic as trafficmod
 from router import unifi as unifimod
 from router import switch as switchmod
 from router import phones as phonesmod
@@ -46,8 +57,12 @@ from router import totalcontrol as tcmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-CONFIG_PATH = os.path.join(BASE, "config.json")
-DATA_DIR = os.path.join(BASE, "data")
+# config.json and data/ sit beside the program unless RETRO_SDWAN_HOME says
+# otherwise; the tests use it to stay away from the real ones
+HOME = os.environ.get("RETRO_SDWAN_HOME") or BASE
+CONFIG_PATH = os.path.join(HOME, "config.json")
+DATA_DIR = os.path.join(HOME, "data")
+NETMAP_PATH = os.path.join(DATA_DIR, "netmap.json")
 
 DEFAULT_DEVICES = [
     {
@@ -72,7 +87,25 @@ DEFAULT_SETTINGS = {
     "cdr_autopoll": {"enabled": False, "interval_sec": 60},
     "listen": {"host": "0.0.0.0", "port": 8080},
     "https": {"enabled": False},
+    # sign-in to this app: on whenever a password is set
     "ui_password": "",
+    "auth": {"session_hours": 168},
+    # The address phones and routers fetch files from. Empty = whatever
+    # address the browser used, which is wrong when that's a name the
+    # phones can't look up — set it on a server.
+    "app_host": "",
+    # how often an open dashboard re-reads the interfaces
+    "traffic": {"interval_sec": 30},
+    # Background collection: every device with an SNMP community is polled
+    # every interval_sec whether or not anyone is watching, and the rates are
+    # stored (history retention per tier). Devices without SNMP are read over
+    # the CLI only while a dashboard is open.
+    "monitoring": {"background": True, "interval_sec": 60,
+                   "raw_hours": 48, "min5_days": 30, "hour_days": 365,
+                   "snmp_timeout": 2, "snmp_retries": 1},
+    # every device's running-config, automatically every interval_hours (and
+    # on demand), keeping the last `keep` versions
+    "backups": {"enabled": True, "interval_hours": 24, "keep": 100},
     "phones": {
         "gmt_offset_sec": -18000,   # phone display timezone (UTC-5)
         "models": {},               # flat MAC -> phones.PHONE_MODELS key
@@ -109,6 +142,10 @@ def load_settings():
                 merged[k].update(v)
             else:
                 merged[k] = v
+        # the trunk's settings (and its password) live in sip_trunk only; an
+        # older version kept a second copy inside the dial plan
+        if isinstance(merged.get("dial_plan"), dict):
+            merged["dial_plan"].pop("sip_trunk", None)
         # migrate a legacy single-device config
         if "devices" not in stored and any(
                 k in stored for k in ("transport", "serial", "telnet")):
@@ -122,9 +159,21 @@ def load_settings():
 
 
 def save_settings(s):
+    """Written to a new file and swapped in, so a crash or a full disk can't
+    leave half a config behind. Only the owner may read it: it holds every
+    device's passwords."""
     with _settings_lock:
-        with open(CONFIG_PATH, "w") as f:
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w") as f:
+            os.chmod(tmp, 0o600)
             json.dump(s, f, indent=2)
+        os.replace(tmp, CONFIG_PATH)
+
+
+def ios_devices(s=None):
+    """The configured devices that speak IOS (a Total Control doesn't, so
+    traffic, backups and the like skip it)."""
+    return [d for d in (s or load_settings())["devices"] if d.get("role") != "tc"]
 
 
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="")
@@ -178,6 +227,13 @@ class DeviceHub:
             s = self.sessions.pop(dev_id, None)
         if s:
             s.disconnect()
+
+    def forget_device(self, dev_id):
+        """Its settings changed: hang up and drop what was read from it (the
+        same entry may now point at a different box)."""
+        self.drop_session(dev_id)
+        with self.lock:
+            self.state.pop(dev_id, None)
 
     def close_all(self):
         """Hang up every device session.
@@ -238,11 +294,11 @@ def refresh_state(dev_id):
     if hub.device_conf(dev_id).get("role") == "tc":
         raise ValidationError("the Total Control has no running-config to "
                               "refresh — its tabs read the chassis live")
-    session = hub.session(dev_id)
-    raw = session.run("show running-config", timeout=240)
+    sess = hub.session(dev_id)
+    raw = sess.run("show running-config", timeout=240)
     # async console log lines can interleave with the transfer; drop them
     raw = "\n".join(l for l in raw.splitlines() if not _LOGLINE_RE.match(l))
-    version = session.run("show version", timeout=60)
+    version = sess.run("show version", timeout=60)
     st = hub.dev_state(dev_id)
     st["raw_config"] = raw
     st["parsed"] = parse_running_config(raw)
@@ -277,26 +333,100 @@ def _val_err(e):
     return api_error(e, 400)
 
 
+# ---------------- sign-in to this app ----------------
+# One shared password (ui_password); no password = no sign-in. After
+# /login.html the browser holds a signed cookie. The cookie carries a
+# fingerprint of the password, so changing it signs everyone else out.
+
+def _secret_key():
+    path = os.path.join(DATA_DIR, "secret_key")
+    try:
+        with open(path, "rb") as f:
+            key = f.read()
+        if len(key) >= 32:
+            return key
+    except OSError:
+        pass
+    os.makedirs(DATA_DIR, exist_ok=True)
+    key = secrets.token_bytes(32)
+    with open(path, "wb") as f:
+        f.write(key)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+app.secret_key = _secret_key()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_NAME="retro_sdwan",
+                  SESSION_COOKIE_SECURE=bool(
+                      load_settings().get("https", {}).get("enabled")))
+_login_limiter = authmod.LoginLimiter(max_failures=5, window_sec=300)
+_PUBLIC_PATHS = {"/login.html", "/api/login", "/style.css", "/theme.js",
+                 "/fonts/WebPlus_IBM_VGA_8x16.woff"}
+# Phones and the router fetch provisioning/media files unauthenticated, and
+# so do the phones' XML service screens — a phone has nowhere to type a
+# password.
+_PHONE_PATHS = ("/api/prov/", "/api/media/", "/api/xml/")
+
+
+def _password_mark(pw):
+    return hmac.new(app.secret_key, pw.encode(), hashlib.sha256).hexdigest()
+
+
+def _signed_in(s):
+    pw = s.get("ui_password")
+    return bool(session.get("exp", 0) > time.time() and hmac.compare_digest(
+        str(session.get("mark", "")), _password_mark(pw)))
+
+
+def _start_session(s):
+    secs = max(1, float(s["auth"].get("session_hours", 168))) * 3600
+    app.permanent_session_lifetime = secs
+    session.clear()
+    session.permanent = True
+    session["mark"] = _password_mark(s["ui_password"])
+    session["exp"] = time.time() + secs
+
+
 @app.before_request
 def _ui_auth():
-    # Phones and the router fetch provisioning/media files unauthenticated,
-    # and so do the phones' XML service screens — a phone has nowhere to
-    # type a password, and these are read-only views of show data.
-    if request.path.startswith(("/api/prov/", "/api/media/", "/api/xml/")):
+    if request.path in _PUBLIC_PATHS or request.path.startswith(_PHONE_PATHS):
         return None
-    pw = load_settings().get("ui_password")
-    if not pw:
+    s = load_settings()
+    if not s.get("ui_password") or _signed_in(s):
         return None
-    auth = request.headers.get("Authorization", "")
-    if auth.startswith("Basic "):
-        try:
-            decoded = base64.b64decode(auth[6:]).decode()
-            if decoded.split(":", 1)[-1] == pw:
-                return None
-        except Exception:
-            pass
-    return Response("auth required", 401,
-                    {"WWW-Authenticate": 'Basic realm="retro-sdwan"'})
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "sign in first", "login": True}), 401
+    return redirect("/login.html?next=" + quote(request.full_path.rstrip("?")))
+
+
+@app.route("/api/login", methods=["POST"])
+def api_login():
+    s = load_settings()
+    if not s.get("ui_password"):
+        return jsonify({"ok": True})
+    key = "ip:" + (request.remote_addr or "?")
+    wait = _login_limiter.blocked(key)
+    if wait:
+        return api_error(f"too many wrong passwords — try again in {wait} s", 429)
+    given = str((request.get_json(silent=True) or {}).get("password") or "")
+    ok = hmac.compare_digest(given.encode(), s["ui_password"].encode())
+    print(f"[login] from {request.remote_addr}: {'OK' if ok else 'DENIED'}", flush=True)
+    if not ok:
+        _login_limiter.fail(key)
+        return api_error("wrong password", 401)
+    _login_limiter.clear(key)
+    _start_session(s)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/logout", methods=["POST"])
+def api_logout():
+    session.clear()
+    return jsonify({"ok": True})
 
 
 @app.route("/")
@@ -327,7 +457,8 @@ def api_devices():
                     "role": "unifi", "transport": "api",
                     "connected": True, "hostname": host,
                     "last_refresh": None})
-    return jsonify({"devices": out})
+    return jsonify({"devices": out,
+                    "sign_in": bool(load_settings().get("ui_password"))})
 
 
 @app.route("/api/state")
@@ -451,8 +582,19 @@ def api_command():
     if cmd.lower().startswith(("reload", "erase", "format", "delete /force")):
         return api_error("blocked: use the console cable for destructive "
                          f"commands like {cmd.split()[0]!r}", 400)
-    out = hub.session(dev).run(cmd, timeout=120)
-    return jsonify({"output": out})
+    sess = hub.session(dev)
+    if hub.device_conf(dev).get("role") == "tc":
+        return jsonify({"output": sess.run(cmd, timeout=120)})
+    # exactly what was typed — except that exec-only commands in config
+    # mode get the "do" IOS wants there (show run from (config)# just works)
+    exec_word = cmd.split()[0].lower() in _EXEC_ONLY
+    out = sess.run(cmd, timeout=120, verbatim=not exec_word)
+    return jsonify({"output": out,
+                    "prompt": f"{sess.hostname or 'router'}{sess.mode}#"})
+
+
+_EXEC_ONLY = {"sh", "sho", "show", "ping", "trace", "traceroute", "wr", "write",
+              "copy", "clear", "debug", "undebug", "un", "dir", "more"}
 
 
 # ---------------- T1 / PRI (router) ----------------
@@ -1080,6 +1222,177 @@ def api_interfaces():
     return jsonify({"interfaces": out, "controllers": t1s})
 
 
+# ---------------- dashboard: interface status + traffic ----------------
+
+_traffic = trafficmod.TrafficTracker()
+_history = historymod.History(os.path.join(DATA_DIR, "history.sqlite"))
+_snmp_notes = {}     # device -> why SNMP isn't being used for it right now
+
+
+@app.route("/api/traffic")
+def api_traffic():
+    """Live interface status and bit rates for the dashboard. The device is
+    polled at most every few seconds however many browsers are watching;
+    `since` returns only history newer than what the client already holds."""
+    dev = req_device()
+    since = float(request.values.get("since") or 0)
+    res = _poll_traffic(dev)
+    return jsonify({**res, "device": dev, "snmp_note": _snmp_notes.get(dev),
+                    "alerts": trafficmod.alerts_for(res["interfaces"]),
+                    "drops_recent": _recent_drops([dev]),
+                    "interval_sec": load_settings()["traffic"]["interval_sec"],
+                    "history": _traffic.history(dev, since)})
+
+
+def _snmp_target(conf):
+    snmp = conf.get("snmp") or {}
+    host = (snmp.get("host") or (conf.get("ssh") or {}).get("host")
+            or (conf.get("telnet") or {}).get("host"))
+    return host, int(snmp.get("port") or 161)
+
+
+def _poll_traffic(dev, background=False):
+    """Read one device's interfaces (at most every 3 s, however many
+    browsers ask), feed the tracker and store the rates. Raises if the
+    device can't be read.
+
+    SNMP when the device has a community ("poll": auto or snmp), else the
+    CLI. In auto mode a device whose SNMP doesn't answer (not yet in the
+    access list, wrong community) falls back to the CLI — but only for a
+    dashboard someone is looking at: background polls never log in."""
+    res = _traffic.cached(dev, max_age=3)
+    if res is not None:
+        return res
+    conf = hub.device_conf(dev)
+    if conf.get("role") == "tc":
+        raise ValidationError("the Total Control's traffic isn't read here — "
+                              "see its Chassis tab")
+    mon = load_settings()["monitoring"]
+    method = conf.get("poll") or "auto"
+    community = conf.get("snmp_community")
+    if method != "cli" and community:
+        host, port = _snmp_target(conf)
+        try:
+            ifaces, sysinfo = snmpmod.poll_interfaces(
+                host, community, port, timeout=float(mon.get("snmp_timeout", 2)),
+                retries=int(mon.get("snmp_retries", 1)))
+        except (snmpmod.SnmpError, OSError) as e:
+            _snmp_notes[dev] = f"SNMP to {host}: {e}"
+            if method == "snmp":
+                raise RouterError(f"SNMP to {host}: {e}")
+            if background:
+                raise trafficmod.Skip()
+        else:
+            _snmp_notes.pop(dev, None)
+            res = _traffic.ingest(dev, ifaces, meta={"source": "snmp", "sys": sysinfo})
+            _history.record(dev, res)
+            return res
+    elif method == "snmp":
+        raise RouterError("set to poll by SNMP, but no SNMP community is configured")
+    if background:
+        raise trafficmod.Skip()
+    sess = hub.session(dev)
+    text = sess.run(trafficmod.FILTERED_CMD, timeout=120)
+    if "line protocol" not in text:
+        text = sess.run(trafficmod.FULL_CMD, timeout=240)
+    res = _traffic.ingest(dev, trafficmod.parse_show_interfaces(text),
+                          meta={"source": "cli"})
+    _history.record(dev, res)
+    return res
+
+
+_fleet = trafficmod.Fleet(_traffic, _poll_traffic)
+
+
+class Collector:
+    """Background collection: polls every SNMP device each interval and
+    stores the rates, whether or not anyone has a dashboard open."""
+
+    def __init__(self):
+        self.last_run = None
+        self.last_took = None
+        self._thread = threading.Thread(target=self._loop, name="collector", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def _loop(self):
+        while True:
+            s = load_settings()
+            mon = s["monitoring"]
+            interval = max(15, int(mon.get("interval_sec", 60)))
+            t0 = time.time()
+            if mon.get("background", True):
+                _history.retention.update({k: mon[k] for k in
+                                           ("raw_hours", "min5_days", "hour_days") if k in mon})
+                try:
+                    _fleet.refresh([d["id"] for d in ios_devices(s)], max_age=interval - 2,
+                                   wait=interval, background=True)
+                    _history.prune()
+                except Exception as e:
+                    print(f"[collector] {e}", flush=True)
+                self.last_run, self.last_took = t0, round(time.time() - t0, 1)
+            time.sleep(max(1.0, interval - (time.time() - t0)))
+
+
+_collector = Collector()
+
+
+_RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400,
+           "30d": 30 * 86400, "1y": 365 * 86400}
+
+
+@app.route("/api/history")
+def api_history():
+    """Stored traffic: one device's interface, or its total (if=_total).
+    range: 1h 6h 24h 7d 30d 1y.
+    metric=drops: dropped packets per second instead of bits per second."""
+    span = _RANGES.get(request.values.get("range", "6h"), 6 * 3600)
+    end = time.time()
+    start = end - span
+    pre = historymod.DROPS if request.values.get("metric") == "drops" else ""
+    step, points = _history.query(req_device(),
+                                  pre + (request.values.get("if") or historymod.TOTAL),
+                                  start, end)
+    return jsonify({"step": step, "start": start, "end": end, "points": points})
+
+
+@app.route("/api/monitoring")
+def api_monitoring():
+    """How every device is being read, and what needs attention, from the
+    latest polls. Never polls anything itself."""
+    s = load_settings()
+    ids = [d["id"] for d in ios_devices(s)]
+    mon = s["monitoring"]
+    snap = _fleet.snapshot(ids, stale_after=max(180, 4 * mon.get("interval_sec", 60)))
+    devices = []
+    for d in ios_devices(s):
+        st = snap[d["id"]]
+        devices.append({"id": d["id"], "name": d.get("name"), "role": d.get("role", "router"),
+                        "snmp": bool(d.get("snmp_community")),
+                        "snmp_note": _snmp_notes.get(d["id"]),
+                        **{k: st[k] for k in ("health", "alerts", "source", "polled_at",
+                                              "error", "stale")}})
+    return jsonify({"devices": devices,
+                    "collector": {"background": mon.get("background", True),
+                                  "interval_sec": mon.get("interval_sec", 60),
+                                  "last_run": _collector.last_run,
+                                  "last_took": _collector.last_took}})
+
+
+_recent_cache = {"at": 0.0, "key": None, "rows": []}
+
+
+def _recent_drops(ids, window=3600):
+    """Ports that dropped packets in the last hour, from stored history (a burst between two polls must not vanish a poll later).
+    Cached for 20 s."""
+    now = time.time()
+    c = _recent_cache
+    if c["key"] != tuple(ids) or now - c["at"] > 20:
+        c.update(at=now, key=tuple(ids), rows=_history.recent_drops(ids, now - window, now))
+    return c["rows"]
+
+
 def _unifi_client():
     u = load_settings().get("unifi") or {}
     if not (u.get("url") and u.get("username") and u.get("password")):
@@ -1428,71 +1741,164 @@ def api_unifi_cycle():
         return jsonify({"ok": False, "error": str(e)})
 
 
+# ---------------- network map ----------------
+# Discovery is explicit (the Refresh button) and its result is stored in
+# data/netmap.json together with the node positions, so opening the map is
+# instant and a dragged layout survives restarts and other browsers.
+
+_discovery_lock = threading.Lock()    # one discovery at a time
+_netmap_file_lock = threading.Lock()  # read-modify-write of netmap.json
+
+_DEFAULT_RE = re.compile(
+    r"^ip route 0\.0\.0\.0 0\.0\.0\.0 (\S+)(?: ([\d.]+))?", re.M)
+_GATEWAY_RE = re.compile(r"^ip default-gateway ([\d.]+)", re.M)
+
+
+def _load_netmap():
+    try:
+        with open(NETMAP_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_netmap(m):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = NETMAP_PATH + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(m, f)
+    os.replace(tmp, NETMAP_PATH)
+
+
+def _netmap_reply(m):
+    return jsonify({"graph": m.get("graph"),
+                    "positions": m.get("positions", {}),
+                    "discovered_at": m.get("discovered_at"),
+                    "took_sec": m.get("took_sec")})
+
+
+def _discover_device(cfg):
+    """Interrogate one device for the map. Runs in a worker thread; every
+    device has its own session, so devices are queried in parallel."""
+    entry = {"id": cfg["id"], "name": cfg.get("name"),
+             "role": cfg.get("role", "router"), "online": False,
+             "interfaces": [], "neighbors": [], "defaults": []}
+    try:
+        sess = hub.session(cfg["id"])
+        if cfg.get("role") == "tc":
+            # no CDP and no running-config: it's on the map by its address,
+            # and its cable shows up from the switch's side
+            sess.ensure_connected()
+            host = (cfg.get("telnet") or {}).get("host")
+            entry.update(hostname=cfg.get("name"), online=True, interfaces=[
+                {"name": "Ethernet", "ip": host, "mask": None, "dhcp": False,
+                 "live_ip": host, "oper": "up", "description": None}] if host else [])
+            return entry
+        brief = {}
+        for line in sess.run("show ip interface brief",
+                             timeout=90).splitlines():
+            parts = line.split()
+            if len(parts) >= 6 and parts[0][0].isalpha() \
+                    and parts[0] != "Interface":
+                brief[parts[0]] = {
+                    "live_ip": parts[1] if parts[1] != "unassigned" else None,
+                    "oper": parts[-1]}
+        entry["hostname"] = sess.hostname
+        entry["neighbors"] = netmapmod.parse_cdp_detail(
+            sess.run("show cdp neighbors detail", timeout=120))
+        entry["neighbors"] += netmapmod.parse_lldp_detail(
+            sess.run("show lldp neighbors detail", timeout=120))
+        st = refresh_state(cfg["id"])       # masks + dhcp flags live here
+        for i in st["parsed"]["interfaces"]:
+            ip = i.get("ip") or {}
+            b = brief.get(i["name"], {})
+            entry["interfaces"].append({
+                "name": i["name"],
+                "ip": ip.get("address") if ip.get("address") != "dhcp"
+                else None,
+                "mask": ip.get("mask") or None,
+                "dhcp": ip.get("address") == "dhcp",
+                "live_ip": b.get("live_ip"),
+                "oper": b.get("oper"),
+                "description": i.get("description"),
+            })
+        raw = st["raw_config"]
+        for m in _DEFAULT_RE.finditer(raw):
+            entry["defaults"].append(m.group(2) or m.group(1))
+        entry["defaults"] += _GATEWAY_RE.findall(raw)
+        entry["online"] = True
+    except Exception as e:
+        entry["error"] = str(e)
+    return entry
+
+
 @app.route("/api/netmap")
 def api_netmap():
-    """Whole-network topology: every configured device interrogated for
-    CDP neighbors, interface subnets and default routes."""
-    devs = []
-    for cfg in load_settings().get("devices", []):
-        entry = {"id": cfg["id"], "name": cfg.get("name"),
-                 "role": cfg.get("role", "router"), "online": False,
-                 "interfaces": [], "cdp": [], "defaults": []}
-        try:
-            sess = hub.session(cfg["id"])
-            brief = {}
-            for line in sess.run("show ip interface brief",
-                                 timeout=60).splitlines():
-                parts = line.split()
-                if len(parts) >= 6 and parts[0][0].isalpha() \
-                        and parts[0] != "Interface":
-                    brief[parts[0]] = {
-                        "live_ip": parts[1] if parts[1] != "unassigned"
-                        else None,
-                        "oper": parts[-1]}
-            entry["hostname"] = sess.hostname
-            entry["cdp"] = netmapmod.parse_cdp_detail(
-                sess.run("show cdp neighbors detail", timeout=60))
-            if cfg.get("role", "router") == "router":
-                parsed = parsed_or_refresh(cfg["id"])
-                for i in parsed["interfaces"]:
-                    b = brief.get(i["name"], {})
-                    entry["interfaces"].append({
-                        "name": i["name"],
-                        "ip": (i.get("ip") or {}).get("address")
-                        if (i.get("ip") or {}).get("address") != "dhcp"
-                        else None,
-                        "mask": (i.get("ip") or {}).get("mask") or None,
-                        "dhcp": (i.get("ip") or {}).get("address") == "dhcp",
-                        "live_ip": b.get("live_ip"),
-                        "oper": b.get("oper"),
-                        "description": i.get("description"),
-                    })
-                for m in re.finditer(
-                        r"^ip route 0\.0\.0\.0 0\.0\.0\.0 (\S+)",
-                        parsed.get("raw", ""), re.M):
-                    entry["defaults"].append(m.group(1))
-            else:
-                for name, b in brief.items():
-                    if b.get("live_ip"):
-                        entry["interfaces"].append({
-                            "name": name, "ip": b["live_ip"],
-                            "mask": "255.255.255.0", "dhcp": False,
-                            "live_ip": b["live_ip"], "oper": b.get("oper"),
-                            "description": None})
-            entry["online"] = True
-        except Exception as e:
-            entry["error"] = str(e)
-        devs.append(entry)
-    graph = netmapmod.build_map(devs)
+    """The stored map — never triggers discovery."""
+    with _netmap_file_lock:
+        return _netmap_reply(_load_netmap())
+
+
+@app.route("/api/netmap/refresh", methods=["POST"])
+def api_netmap_refresh():
+    """Re-discover every configured device and store the result. A device
+    that can't be reached keeps its last-known links, flagged stale, so an
+    outage shows as a red box instead of a site vanishing from the map."""
+    if not _discovery_lock.acquire(blocking=False):
+        return api_error("a discovery is already running", 409)
     try:
-        c = _unifi_client()
-        if c:
-            netmapmod.merge_unifi(graph,
-                                  unifimod.summarize_devices(c.devices()),
-                                  c.networks())
-    except Exception as e:
-        graph["unifi_error"] = str(e)
-    return jsonify(graph)
+        t0 = time.time()
+        cfgs = load_settings()["devices"]
+        with _netmap_file_lock:
+            prev = {d["id"]: d for d in _load_netmap().get("devs", [])}
+        with ThreadPoolExecutor(max_workers=min(16, max(1, len(cfgs)))) as ex:
+            devs = list(ex.map(_discover_device, cfgs))
+        for n, d in enumerate(devs):
+            old = prev.get(d["id"])
+            if not d["online"] and old and (old.get("interfaces")
+                                            or old.get("neighbors")):
+                devs[n] = {**old, "online": False, "stale": True,
+                           "error": d.get("error")}
+        graph = netmapmod.build_map(devs)
+        try:
+            c = _unifi_client()
+            if c:
+                netmapmod.merge_unifi(graph,
+                                      unifimod.summarize_devices(c.devices()),
+                                      c.networks())
+        except Exception as e:
+            graph["unifi_error"] = str(e)
+        with _netmap_file_lock:
+            m = _load_netmap()   # re-read: layout saves may have landed
+            m.update(graph=graph, devs=devs, discovered_at=time.time(),
+                     took_sec=round(time.time() - t0, 1))
+            m.setdefault("positions", {})
+            _save_netmap(m)
+            return _netmap_reply(m)
+    finally:
+        _discovery_lock.release()
+
+
+@app.route("/api/netmap/layout", methods=["POST"])
+def api_netmap_layout():
+    """Store where the devices were dragged to: {key: {x, y}}. Bad entries
+    are dropped; an empty object resets the layout."""
+    given = (request.json or {}).get("positions")
+    if not isinstance(given, dict):
+        return api_error("positions must be an object", 400)
+    pos = {}
+    for k, v in list(given.items())[:5000]:
+        try:
+            x, y = float(v["x"]), float(v["y"])
+        except (TypeError, KeyError, ValueError):
+            continue
+        if math.isfinite(x) and math.isfinite(y):
+            pos[str(k)[:300]] = {"x": round(x, 1), "y": round(y, 1)}
+    with _netmap_file_lock:
+        m = _load_netmap()
+        m["positions"] = pos
+        _save_netmap(m)
+    return jsonify({"ok": True, "count": len(pos)})
 
 
 @app.route("/api/switch/port", methods=["POST"])
@@ -1627,7 +2033,7 @@ def api_dialplan():
         return jsonify({"commands": cmds, "warnings": warnings})
     results, errors = hub.session(dev).apply_config(cmds)
     s = load_settings()
-    s["dial_plan"] = plan
+    s["dial_plan"] = {k: v for k, v in plan.items() if k != "sip_trunk"}
     save_settings(s)
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
@@ -1940,13 +2346,13 @@ def _lan_ip():
 
 
 def _app_url():
-    """This app's address as reachable by phones: requester-seen host, but
-    ALWAYS with our listen port (IOS's http client omits it from Host:).
-    Falls back to the LAN IP when accessed via localhost so the URL baked
-    into phone profiles is never 127.0.0.1."""
-    host = request.host.split(":")[0]
+    """This app's address as reachable by phones: the app_host setting, else
+    the requester-seen host, but ALWAYS with our listen port (IOS's http
+    client omits it from Host:). Falls back to the LAN IP when accessed via
+    localhost so the URL baked into phone profiles is never 127.0.0.1."""
+    host = load_settings().get("app_host") or request.host.split(":")[0]
     if host in ("127.0.0.1", "localhost", "::1", ""):
-        host = load_settings().get("app_host") or _lan_ip()
+        host = _lan_ip()
     return f"{host}:{load_settings()['listen']['port']}"
 
 
@@ -2657,17 +3063,24 @@ def api_security_apply():
 
 @app.route("/api/security/webapp", methods=["POST"])
 def api_security_webapp():
+    """HTTPS and the sign-in password. An empty ui_password switches the
+    sign-in off; leaving it out keeps the current one."""
     body = request.json or {}
     s = load_settings()
     changed = []
-    if "https" in body:
+    if "https" in body and bool(body["https"]) != bool(s.get("https", {}).get("enabled")):
         s.setdefault("https", {})["enabled"] = bool(body["https"])
         changed.append("https (restart the app to take effect)")
     if "ui_password" in body:
-        s["ui_password"] = body["ui_password"] or ""
-        changed.append("ui password" if body["ui_password"] else
-                       "ui password removed")
+        s["ui_password"] = str(body["ui_password"] or "")
+        changed.append("sign-in password" if s["ui_password"] else
+                       "sign-in switched off")
     save_settings(s)
+    if "ui_password" in body:
+        if s["ui_password"]:
+            _start_session(s)       # everyone else signs in again
+        else:
+            session.clear()
     return jsonify({"ok": True, "changed": changed})
 
 
@@ -2796,7 +3209,199 @@ def api_cdr_export():
                              "attachment; filename=call-billing.csv"})
 
 
+# ---------------- config backups ----------------
+
+_backups = backupmod.BackupStore(os.path.join(DATA_DIR, "backups"))
+_backup_lock = threading.Lock()
+
+
+def _backup_device(dev_id, keep):
+    t = time.time()
+    try:
+        raw = refresh_state(dev_id)["raw_config"]      # also refreshes the cached copy
+        if not backupmod.looks_complete(raw):
+            raise RouterError("the running-config came back incomplete (no 'end' line)")
+        res = _backups.save(dev_id, raw, t, keep=keep)
+        _backups.record(dev_id, last_attempt=t, last_ok=t, error=None,
+                        **({"last_change": t} if res["changed"] else {}))
+        return {"device": dev_id, "ok": True, **res}
+    except Exception as e:
+        _backups.record(dev_id, last_attempt=t, error=str(e))
+        return {"device": dev_id, "ok": False, "error": str(e)}
+
+
+def run_backups(ids=None):
+    """Back up the given devices (all when None) in parallel. Only one run
+    at a time; -> [per-device result] or None if a run is already going."""
+    if not _backup_lock.acquire(blocking=False):
+        return None
+    try:
+        s = load_settings()
+        ids = ids or [d["id"] for d in ios_devices(s)]
+        keep = int(s["backups"].get("keep", 100))
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(ids)))) as ex:
+            results = list(ex.map(lambda d: _backup_device(d, keep), ids))
+        _backups.record("_run", t=time.time(),
+                        changed=[r["device"] for r in results if r.get("changed")],
+                        failed=[r["device"] for r in results if not r["ok"]])
+        return results
+    finally:
+        _backup_lock.release()
+
+
+class BackupScheduler:
+    """Runs the automatic backup when it's due (checked every minute)."""
+
+    def __init__(self):
+        self._thread = threading.Thread(target=self._loop, name="backups", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    @staticmethod
+    def next_due(s=None):
+        s = s or load_settings()
+        b = s["backups"]
+        if not b.get("enabled", True):
+            return None
+        last = _backups.state().get("_run", {}).get("t", 0)
+        return last + float(b.get("interval_hours", 24)) * 3600
+
+    def _loop(self):
+        time.sleep(90)            # let the app settle after a restart first
+        while True:
+            try:
+                due = self.next_due()
+                if due is not None and time.time() >= due:
+                    print("[backups] automatic run", flush=True)
+                    run_backups()
+            except Exception as e:
+                print(f"[backups] {e}", flush=True)
+            time.sleep(60)
+
+
+_backup_scheduler = BackupScheduler()
+
+
+def _backup_summary():
+    s = load_settings()
+    st = _backups.state()
+    run = st.get("_run", {})
+    devices = []
+    for d in ios_devices(s):
+        vers = _backups.versions(d["id"])
+        sess = hub.sessions.get(d["id"])
+        devices.append({
+            "id": d["id"], "name": d.get("name"),
+            "hostname": sess.hostname if sess else None,
+            "versions": len(vers), "latest": vers[-1] if vers else None,
+            "changed_last_run": d["id"] in run.get("changed", []),
+            **{k: st.get(d["id"], {}).get(k) for k in
+               ("last_attempt", "last_ok", "last_change", "error")}})
+    return {"settings": s["backups"], "running": _backup_lock.locked(),
+            "last_run": run.get("t"), "next_run": BackupScheduler.next_due(s),
+            "devices": devices}
+
+
+@app.route("/api/backups")
+def api_backups():
+    return jsonify(_backup_summary())
+
+
+@app.route("/api/backups/run", methods=["POST"])
+def api_backups_run():
+    ids = (request.json or {}).get("devices") or None
+    known = {d["id"] for d in ios_devices()}
+    if ids and not set(ids) <= known:
+        return api_error("unknown device", 400)
+    results = run_backups(ids)
+    if results is None:
+        return api_error("a backup is already running", 409)
+    return jsonify({"results": results, **_backup_summary()})
+
+
+@app.route("/api/backups/<dev>/versions")
+def api_backup_versions(dev):
+    hub.device_conf(dev)                               # validates the id
+    return jsonify({"device": dev, "versions": _backups.versions(dev)})
+
+
+@app.route("/api/backups/<dev>/diff")
+def api_backup_diff(dev):
+    hub.device_conf(dev)
+    vers = [v["id"] for v in _backups.versions(dev)]
+    if len(vers) < 1:
+        return api_error("no backups of this device yet", 404)
+    b = request.values.get("to") or vers[-1]
+    if b not in vers:
+        return api_error("unknown version", 404)
+    older = [v for v in vers if v < b]
+    a = request.values.get("from") or (older[-1] if older else b)
+    if a not in vers:
+        return api_error("unknown version", 404)
+    return jsonify(_backups.diff(dev, a, b))
+
+
+@app.route("/api/backups/<dev>/<vid>")
+def api_backup_version(dev, vid):
+    hub.device_conf(dev)
+    try:
+        text = _backups.read(dev, vid)
+    except (OSError, ValueError):
+        return api_error("unknown version", 404)
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", hub.device_conf(dev).get("name") or dev)
+    return Response(text, mimetype="text/plain",
+                    headers={"Content-Disposition": f'inline; filename="{name}_{vid}.cfg"'})
+
+
+@app.route("/api/backups.zip")
+def api_backups_zip():
+    s = load_settings()
+    names = {}
+    for d in ios_devices(s):
+        sess = hub.sessions.get(d["id"])
+        names[d["id"]] = (sess.hostname if sess and sess.hostname else None) or d.get("name") or d["id"]
+    data = _backups.zip(names, all_versions=request.values.get("all") == "1")
+    stamp = time.strftime("%Y%m%d-%H%M")
+    kind = "all-versions" if request.values.get("all") == "1" else "latest"
+    return Response(data, mimetype="application/zip", headers={
+        "Content-Disposition": f'attachment; filename="retro-sdwan-configs-{kind}-{stamp}.zip"'})
+
+
 # ---------------- settings ----------------
+
+# Passwords never go back to the browser: they come out as this placeholder,
+# and a placeholder coming back in means "keep what's stored".
+_SECRET_MASK = "•" * 8
+_DEVICE_SECRETS = ("login_password", "enable_password", "snmp_community")
+_NMC_SECRETS = ("community", "write_community")
+
+
+def _masked(s):
+    s = json.loads(json.dumps(s))
+    for d in s.get("devices", []):
+        for box, fields in ((d, _DEVICE_SECRETS), (d.get("nmc") or {}, _NMC_SECRETS)):
+            for f in fields:
+                if box.get(f):
+                    box[f] = _SECRET_MASK
+    s["ui_password_set"] = bool(s.pop("ui_password", None))
+    for part in ("unifi", "sip_trunk"):
+        if isinstance(s.get(part), dict):
+            s[part].pop("password", None)
+    return s
+
+
+def _unmask_devices(items, stored):
+    old = {x.get("id"): x for x in stored}
+    for d in items:
+        was = old.get(d.get("id"), {})
+        for box, prev, fields in ((d, was, _DEVICE_SECRETS),
+                                  (d.get("nmc") or {}, was.get("nmc") or {}, _NMC_SECRETS)):
+            for f in fields:
+                if box.get(f) == _SECRET_MASK:
+                    box[f] = prev.get(f, "")
+    return items
+
 
 @app.route("/api/settings", methods=["GET", "POST"])
 def api_settings():
@@ -2811,20 +3416,25 @@ def api_settings():
                 ids = [d["id"] for d in v]
                 if len(ids) != len(set(ids)):
                     return api_error("duplicate device ids", 400)
-                # drop live sessions for removed/changed devices
-                for old in list(hub.sessions):
-                    if old not in ids:
-                        hub.drop_session(old)
-                s["devices"] = v
+                before = {d["id"]: json.dumps(d, sort_keys=True) for d in s["devices"]}
+                s["devices"] = _unmask_devices(v, s["devices"])
+                after = {d["id"]: json.dumps(d, sort_keys=True) for d in s["devices"]}
+                # hang up on devices that were removed or changed
+                stale = [i for i in before if before[i] != after.get(i)]
+            elif k in ("ui_password", "https"):
+                continue    # only /api/security/webapp, which keeps you signed in
             elif k in DEFAULT_SETTINGS:
                 if isinstance(v, dict) and isinstance(s.get(k), dict):
                     s[k].update(v)
                 else:
                     s[k] = v
         save_settings(s)
+        if "devices" in body:
+            for i in stale:
+                hub.forget_device(i)
         _autopoll.configure(s)
-        return jsonify({"ok": True, "settings": s})
-    return jsonify(load_settings())
+        return jsonify({"ok": True, "settings": _masked(s)})
+    return jsonify(_masked(load_settings()))
 
 
 # ---------------- CDR autopoller ----------------
@@ -2835,6 +3445,8 @@ class AutoPoller:
         self.interval = 60
         self._wake = threading.Event()
         self._thread = threading.Thread(target=self._loop, daemon=True)
+
+    def start(self):
         self._thread.start()
 
     def configure(self, settings):
@@ -2874,6 +3486,14 @@ def _ssl_context(s):
     return (cert, key)
 
 
+def _first_connect():
+    try:
+        rid = hub.default_id("router")
+        print(f"Router connected: {hub.session(rid).connect()}", flush=True)
+    except Exception as e:
+        print(f"Router not connected yet: {e}", flush=True)
+
+
 if __name__ == "__main__":
     s = load_settings()
     host = s["listen"]["host"]
@@ -2881,10 +3501,9 @@ if __name__ == "__main__":
     ctx = _ssl_context(s)
     scheme = "https" if ctx else "http"
     print(f"Retro SD-WAN listening on {scheme}://{host}:{port}")
-    try:
-        rid = hub.default_id("router")
-        hub.session(rid).connect()
-        print(f"Router connected: {hub.session(rid).describe()}")
-    except Exception as e:
-        print(f"Router not connected yet: {e}")
+    # in the background: an unreachable router mustn't hold up the web page
+    threading.Thread(target=_first_connect, daemon=True).start()
+    _autopoll.start()
+    _collector.start()
+    _backup_scheduler.start()
     app.run(host=host, port=port, threaded=True, ssl_context=ctx)

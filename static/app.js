@@ -11,6 +11,11 @@ function toast(msg, isErr = false) {
   setTimeout(() => d.remove(), isErr ? 8000 : 3500);
 }
 
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 async function api(path, opts = {}) {
   if (opts.body !== undefined) {
     opts.method = opts.method || "POST";
@@ -23,6 +28,11 @@ async function api(path, opts = {}) {
   const r = await fetch(path, opts);
   const ct = r.headers.get("content-type") || "";
   const data = ct.includes("json") ? await r.json() : await r.text();
+  if (r.status === 401 && data.login) {    // signed out: sign in, come back to this tab
+    try { sessionStorage.setItem("retro_hash", location.hash); } catch {}
+    location.href = "/login.html?next=" + encodeURIComponent(location.pathname);
+    throw new Error("sign in first");
+  }
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
@@ -43,8 +53,10 @@ $$("#tabs button").forEach((b) =>
     $$(".tab").forEach((x) => x.classList.remove("active"));
     b.classList.add("active");
     $("#tab-" + b.dataset.tab).classList.add("active");
+    history.replaceState(null, "", "#" + b.dataset.tab);      // a tab can be bookmarked
     const load = TAB_LOADERS[b.dataset.tab];
-    if (load) load().catch((e) => toast(e.message, true));
+    if (load) load().catch((e) => toast(e.message, true))
+      .then(() => b.dataset.tab !== "dashboard" && loadState()).catch(() => {});   // the online badge
   })
 );
 
@@ -72,7 +84,8 @@ async function loadDevices() {
   if (!DEVICE || !DEVICES.some((x) => x.id === DEVICE))
     DEVICE = DEVICES.length ? DEVICES[0].id : null;
   $("#device-select").innerHTML = DEVICES.map((x) =>
-    `<option value="${x.id}" ${x.id === DEVICE ? "selected" : ""}>${x.name}</option>`).join("");
+    `<option value="${esc(x.id)}" ${x.id === DEVICE ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+  $("#btn-logout").hidden = !d.sign_in;
   applyRoleTabs();
 }
 
@@ -98,6 +111,7 @@ function applyRoleTabs() {
 $("#device-select").addEventListener("change", async (e) => {
   DEVICE = e.target.value;
   T1_SELECTED = null;   // don't carry a controller choice across devices
+  CONSOLE_PROMPT = null;
   applyRoleTabs();
   await loadState().catch((err) => toast(err.message, true));
   const active = $("#tabs button.active").dataset.tab;
@@ -113,7 +127,7 @@ async function loadState() {
   $("#router-line").textContent = s.connected
     ? `${s.hostname || "?"} — ${s.transport}`
     : `disconnected${s.last_error ? " — " + s.last_error : ""}`;
-  $("#console-prompt").textContent = (s.hostname || "router") + "#";
+  if (!CONSOLE_PROMPT) $("#console-prompt").textContent = (s.hostname || "router") + "#";
 
   const cards = [];
   if (s.summary) {
@@ -128,7 +142,7 @@ async function loadState() {
     }
   }
   $("#dash-cards").innerHTML = cards
-    .map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${v}</div></div>`)
+    .map(([k, v]) => `<div class="card"><div class="k">${k}</div><div class="v">${esc(v)}</div></div>`)
     .join("");
   $("#dash-version").textContent =
     (s.version || "no version info yet — hit Refresh") +
@@ -818,14 +832,14 @@ async function loadDsp() {
   const grpRow = (g) => {
     const pct = g.credits_max ? Math.round(100 * g.credits_used / g.credits_max) : 0;
     const bad = g.up < g.dsps;
-    return `<tr${bad ? ' style="color:#ff3b30"' : ""}>
+    return `<tr${bad ? ' style="color:var(--red)"' : ""}>
       <td>slot ${g.slot}</td><td>${g.up}/${g.dsps} DSPs up</td>
       <td>${g.credits_used}/${g.credits_max} credits (${pct}%)</td>
       <td>${g.voice_ch} voice + ${g.sig_ch} signaling ch</td></tr>`;
   };
   out.innerHTML = `
     <table><thead><tr><th>Module</th><th>Description</th><th>Location</th><th>Serial</th></tr></thead>
-      <tbody>${dsps.map(modRow).join("") || `<tr><td colspan="4" style="color:#ff3b30">
+      <tbody>${dsps.map(modRow).join("") || `<tr><td colspan="4" style="color:var(--red)">
         NO PVDM MODULES — voice calls will have no media</td></tr>`}</tbody></table>
     <table style="margin-top:8px"><thead><tr><th>DSP farm</th><th>State</th><th>Usage</th><th>Channels in use</th></tr></thead>
       <tbody>${d.groups.map(grpRow).join("") || `<tr><td colspan="4">no DSP groups reported</td></tr>`}</tbody></table>
@@ -1718,6 +1732,7 @@ async function loadSecurity() {
   $("#sec-encrypt").checked = a.password_encryption;
   $("#sec-nohttp").checked = !a.http_server;
   $("#sec-https").checked = d.webapp.https;
+  await loadWebapp(d.webapp);
 }
 function secOut(r) {
   $("#sec-out").hidden = false;
@@ -1785,14 +1800,51 @@ $("#sec-harden-apply").addEventListener("click", (e) =>
     await loadSecurity();
   })
 );
+async function loadWebapp(w) {
+  const on = w.ui_password_set;
+  $("#wa-state").textContent = on ? "— a password is needed to open it"
+    : "— anyone who can reach it can use it";
+  $("#sec-uipw").placeholder = on ? "(unchanged if blank)" : "set one to switch sign-in on";
+  $("#sec-uipw").value = $("#sec-uipw2").value = "";
+  $("#sec-signoff").hidden = !on;
+  $("#sec-apphost").value = (await api("/api/settings")).app_host || "";
+}
 $("#sec-webapp-apply").addEventListener("click", (e) =>
   busy(e.target, async () => {
-    const body = { https: $("#sec-https").checked };
-    if ($("#sec-uipw").value !== "") body.ui_password = $("#sec-uipw").value;
+    const pw = $("#sec-uipw").value, body = { https: $("#sec-https").checked };
+    if (pw !== $("#sec-uipw2").value) throw new Error("the two passwords don't match");
+    if (pw) body.ui_password = pw;
+    await api("/api/settings", { body: { app_host: $("#sec-apphost").value.trim() } });
     const r = await api("/api/security/webapp", { body });
-    toast("saved: " + (r.changed.join(", ") || "no changes"));
+    toast("saved: " + (r.changed.join(", ") || "settings"));
+    await loadDevices();
+    await loadSecurity();
   })
 );
+$("#sec-signoff").addEventListener("click", (e) => {
+  if (!confirm("Switch sign-in off? Anyone who can reach this page could then change your routers.")) return;
+  busy(e.target, async () => {
+    await api("/api/security/webapp", { body: { ui_password: "" } });
+    toast("sign-in is off");
+    await loadDevices();
+    await loadSecurity();
+  });
+});
+$("#btn-logout").addEventListener("click", async () => {
+  await api("/api/logout", { body: {} }).catch(() => {});
+  location.href = "/login.html";
+});
+
+// ---------- colour theme (this browser's own choice; theme.js applies it first) ----------
+$("#theme-select").value = document.documentElement.getAttribute("data-theme") || "dark";
+$("#theme-select").addEventListener("change", (e) => {
+  document.documentElement.setAttribute("data-theme", e.target.value);
+  try { localStorage.setItem("retro_theme", e.target.value); } catch {}
+});
+// the header + tabs are sticky; anything scrolled into view needs to clear
+// them, and their height changes when the tab row wraps
+new ResizeObserver(([e]) => document.documentElement.style.setProperty(
+  "--topbar-h", Math.ceil(e.target.getBoundingClientRect().height) + "px")).observe($("#topbar"));
 
 // ---------- billing ----------
 function fmtDur(sec) {
@@ -1865,6 +1917,7 @@ $("#active-refresh").addEventListener("click", (e) =>
 );
 
 // ---------- console ----------
+let CONSOLE_PROMPT = null;     // the device's prompt after the last command; follows conf t / end
 async function sendConsole() {
   const cmd = $("#console-input").value.trim();
   if (!cmd) return;
@@ -1874,6 +1927,7 @@ async function sendConsole() {
   try {
     const r = await api("/api/command", { body: { command: cmd } });
     out.textContent += r.output + "\n";
+    if (r.prompt) $("#console-prompt").textContent = CONSOLE_PROMPT = r.prompt;
   } catch (e) {
     out.textContent += "! " + e.message + "\n";
   }
@@ -2607,7 +2661,7 @@ function devRow(d, i) {
   const div = document.createElement("div");
   div.className = "alloc";
   div.innerHTML = `
-    <label>Name <input data-df="name" value="${d.name || ""}" style="width:11em"></label>
+    <label>Name <input data-df="name" value="${esc(d.name || "")}" style="width:11em"></label>
     <label>Role <select data-df="role">
       <option ${d.role === "router" ? "selected" : ""}>router</option>
       <option ${d.role === "switch" ? "selected" : ""}>switch</option>
@@ -2616,18 +2670,23 @@ function devRow(d, i) {
       <option ${d.transport === "serial" ? "selected" : ""}>serial</option>
       <option ${d.transport === "telnet" ? "selected" : ""}>telnet</option>
       <option ${d.transport === "ssh" ? "selected" : ""}>ssh</option></select></label>
-    <label>Serial <input data-df="serial_port" value="${d.serial?.port || ""}" style="width:9em"></label>
+    <label>Serial <input data-df="serial_port" value="${esc(d.serial?.port || "")}" style="width:9em"></label>
     <label>Baud <select data-df="serial_baud">
       ${[9600, 19200, 38400, 57600, 115200].map((b) =>
         `<option ${d.serial?.baud == b ? "selected" : ""}>${b}</option>`).join("")}</select></label>
-    <label>Host (telnet/ssh) <input data-df="telnet_host" value="${d.telnet?.host || ""}" style="width:9em"></label>
-    <label>Username <input data-df="login_username" value="${d.login_username || ""}" placeholder="(ssh)" style="width:6em"></label>
-    <label>Enable pw <input data-df="enable_password" type="password" value="${d.enable_password || ""}" style="width:7em"></label>
-    <label>Login pw <input data-df="login_password" type="password" value="${d.login_password || ""}" style="width:7em"></label>
+    <label>Host (telnet/ssh) <input data-df="telnet_host" value="${esc(d.telnet?.host || "")}" style="width:9em"></label>
+    <label>Username <input data-df="login_username" value="${esc(d.login_username || "")}" placeholder="(ssh)" style="width:6em"></label>
+    <label>Enable pw <input data-df="enable_password" type="password" value="${esc(d.enable_password || "")}" style="width:7em"></label>
+    <label>Login pw <input data-df="login_password" type="password" value="${esc(d.login_password || "")}" style="width:7em"></label>
+    ${d.role === "tc" ? "" : `
+    <label title="read-only SNMP community: with one, traffic is recorded around the clock">SNMP community <input data-df="snmp_community" type="password" value="${esc(d.snmp_community || "")}" placeholder="(none)" style="width:8em"></label>
+    <label title="auto: SNMP when there's a community, else (or if SNMP doesn't answer) the command line">Polling <select data-df="poll">
+      ${[["auto", "auto"], ["snmp", "SNMP only"], ["cli", "CLI only"]].map(([v, t]) =>
+        `<option value="${v}" ${(d.poll || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>`}
     ${d.role === "tc" ? `
-    <label>NMC address <input data-df="nmc_host" value="${d.nmc?.host || ""}" placeholder="SNMP, slot 17" style="width:9em"></label>
-    <label>Read community <input data-df="nmc_community" value="${d.nmc?.community || ""}" placeholder="public" style="width:6em"></label>
-    <label>Write community <input data-df="nmc_write_community" type="password" value="${d.nmc?.write_community || ""}" placeholder="private" style="width:6em"></label>` : ""}
+    <label>NMC address <input data-df="nmc_host" value="${esc(d.nmc?.host || "")}" placeholder="SNMP, slot 17" style="width:9em"></label>
+    <label>Read community <input data-df="nmc_community" value="${esc(d.nmc?.community || "")}" placeholder="public" style="width:6em"></label>
+    <label>Write community <input data-df="nmc_write_community" type="password" value="${esc(d.nmc?.write_community || "")}" placeholder="private" style="width:6em"></label>` : ""}
     <button class="small" data-devconnect="${i}">connect</button>
     <button class="del danger small">remove</button>`;
   div.querySelectorAll("[data-df]").forEach((inp) =>
@@ -2667,7 +2726,39 @@ async function loadSettings() {
   const s = await api("/api/settings");
   DEV_EDIT = JSON.parse(JSON.stringify(s.devices));
   renderDevices();
+  const m = s.monitoring || {};
+  $("#mon-bg").checked = m.background !== false;
+  $("#mon-int").value = m.interval_sec ?? 60;
+  $("#mon-raw").value = m.raw_hours ?? 48;
+  $("#mon-5m").value = m.min5_days ?? 30;
+  $("#mon-1h").value = m.hour_days ?? 365;
+  loadMonitorStatus().catch(() => {});
 }
+
+// which devices are read over SNMP, which over the command line, and why
+async function loadMonitorStatus() {
+  const d = await api("/api/monitoring"), c = d.collector;
+  $("#mon-state").textContent = !c.background ? "— background polling is off"
+    : c.last_run ? `— last background run ${fmtAgo(Date.now() / 1000 - c.last_run)} ago, took ${c.last_took} s`
+    : "— background polling starts with the app";
+  $("#mon-table tbody").innerHTML = d.devices.map((x) => {
+    const via = x.source === "snmp" ? "SNMP" : x.source === "cli" ? "CLI" : "—";
+    const note = x.error ? x.error : x.snmp_note ? x.snmp_note + " — using the command line while a dashboard is open"
+      : !x.snmp ? "no SNMP community: read only while its dashboard is open" : "";
+    return `<tr><td>${hdot(x.health)}</td><td>${esc(x.name)}</td><td>${via}</td>
+      <td>${x.polled_at ? fmtAgo(Date.now() / 1000 - x.polled_at) + " ago" : "—"}</td>
+      <td class="${x.error || x.snmp_note ? "bad" : "dim"}">${esc(note)}</td></tr>`;
+  }).join("");
+}
+$("#mon-save").addEventListener("click", (e) =>
+  busy(e.target, async () => {
+    const num = (id, lo, hi, dflt) => Math.min(hi, Math.max(lo, Number($(id).value) || dflt));
+    await api("/api/settings", { body: { monitoring: {
+      background: $("#mon-bg").checked, interval_sec: num("#mon-int", 15, 3600, 60),
+      raw_hours: num("#mon-raw", 1, 720, 48), min5_days: num("#mon-5m", 1, 366, 30),
+      hour_days: num("#mon-1h", 1, 3660, 365) } } });
+    toast("monitoring settings saved");
+  }));
 async function saveDevices() {
   for (const d of DEV_EDIT)
     if (!d.id) d.id = (d.name || "device").toLowerCase().replace(/[^a-z0-9]+/g, "-")
@@ -2675,11 +2766,15 @@ async function saveDevices() {
   await api("/api/settings", { body: { devices: DEV_EDIT } });
 }
 $("#dev-add").addEventListener("click", () => {
-  DEV_EDIT.push({ id: "", name: "new device", role: "switch", transport: "serial",
-    serial: { port: "/dev/ttyUSB0", baud: 9600 },
-    telnet: { host: "172.24.9.2", port: 23 },
-    enable_password: "cisco", login_password: "cisco", login_username: "" });
+  DEV_EDIT.push({ id: "", name: "new device", role: "router", transport: "ssh",
+    serial: { port: "/dev/ttyUSB0", baud: 9600 }, telnet: { host: "", port: 23 },
+    enable_password: "", login_password: "", login_username: "" });
   renderDevices();
+  // bring the new entry into view, name ready to type over
+  const item = $("#dev-list").lastElementChild, name = item.querySelector("input");
+  item.scrollIntoView({ behavior: "smooth", block: "center" });
+  name.focus({ preventScroll: true });
+  name.select();
 });
 $("#dev-save").addEventListener("click", (e) =>
   busy(e.target, async () => {
@@ -2690,51 +2785,14 @@ $("#dev-save").addEventListener("click", (e) =>
   })
 );
 
-// ---------- boot ----------
-const TAB_LOADERS = {
-  dashboard: async () => { await loadState(); loadExtGrid().catch(() => {}); },
-  t1: loadT1,
-  ethernet: loadEthernet,
-  ospf: loadOspf,
-  dns: loadDns,
-  tc: loadTc,
-  tcusers: loadTcUsers,
-  routing: loadPeers,
-  phones: loadPhones,
-  ports: async () => { await loadPorts(); loadDsp().catch(() => {
-    $("#dsp-out").textContent = "couldn't read DSP info"; }); },
-  netmap: loadNetmap,
-  unifi: loadUnifiTab,
-  ufclients: loadUnifiClientsTab,
-  ufnets: loadUnifiNets,
-  uffw: loadUnifiNets,
-  capture: loadCapture,
-  ivr: loadIvr,
-  switch: loadSwitch,
-  security: loadSecurity,
-  billing: loadBilling,
-  config: loadRaw,
-  settings: async () => { await loadSettings(); loadUnifi().catch(() => {}); },
-};
-
-(async () => {
-  try {
-    await loadDevices();
-    await loadState();
-    loadExtGrid().catch(() => {});
-  } catch (e) { toast(e.message, true); }
-  setInterval(() => loadState().catch(() => {}), 30000);
-  extTimer = setInterval(extTick, 3000);
-})();
-
 // ---------- packet capture ----------
 let CAP_CURSOR = 0, CAP_TIMER = null, CAP_LINES = [];
 async function loadCapture() {
   const d = await api("/api/capture/status");
   const e = d.engine;
   $("#cap-engine").innerHTML = e.ok
-    ? `<span style="color:#19e05e">tcpdump ready</span>`
-    : `<span style="color:#ff3b30">unavailable</span> — ${e.reason || "?"}`;
+    ? `<span style="color:var(--green)">tcpdump ready</span>`
+    : `<span style="color:var(--red)">unavailable</span> — ${e.reason || "?"}`;
   $("#cap-iface").innerHTML = d.interfaces.map((i) =>
     `<option value="${i.name}">${i.name} — ${i.state}${i.virtual ? " (virtual)" : ""}</option>`).join("");
   $("#cap-start").disabled = !e.ok;
@@ -2842,113 +2900,6 @@ $("#cap-stop").addEventListener("click", (e) =>
   })
 );
 
-// ---------- network map ----------
-let NM = null;
-const NM_POS = {};   // node positions survive re-renders and refreshes
-
-async function loadNetmap() {
-  const svg = $("#nm-svg");
-  svg.innerHTML = `<text x="20" y="40" fill="#8a93a5" font-size="14">discovering — interrogating every device, give it a few seconds…</text>`;
-  NM = await api("/api/netmap");
-  layoutNetmap();
-  renderNetmap();
-}
-
-function layoutNetmap() {
-  const W = $("#nm-svg").clientWidth || 1000, H = 620;
-  const rows = { cloud: 70, router: 220, switch: 390, phone: 540, host: 540 };
-  const byRow = {};
-  NM.nodes.forEach((n) => {
-    if (NM_POS[n.key]) return;                 // keep user-dragged spots
-    (byRow[rows[n.kind] || 390] ||= []).push(n.key);
-  });
-  for (const [y, keys] of Object.entries(byRow))
-    keys.forEach((k, i) =>
-      (NM_POS[k] = { x: (W / (keys.length + 1)) * (i + 1), y: Number(y) }));
-  // a few relaxation passes: push overlapping same-row nodes apart
-  for (let it = 0; it < 60; it++) {
-    NM.nodes.forEach((a) => NM.nodes.forEach((b) => {
-      if (a.key >= b.key) return;
-      const pa = NM_POS[a.key], pb = NM_POS[b.key];
-      const dx = pb.x - pa.x, dy = pb.y - pa.y;
-      const d = Math.hypot(dx, dy) || 1;
-      if (d < 170) {
-        const push = (170 - d) / d / 2;
-        pa.x -= dx * push; pb.x += dx * push;
-      }
-      pa.x = Math.min(Math.max(pa.x, 80), W - 80);
-      pb.x = Math.min(Math.max(pb.x, 80), W - 80);
-    }));
-  }
-}
-
-const NM_STYLE = {
-  router: { fill: "#16283f", stroke: "#4d8bf5", rx: 10, w: 150, h: 46 },
-  switch: { fill: "#122d1c", stroke: "#19e05e", rx: 3, w: 150, h: 42 },
-  phone:  { fill: "#2c2410", stroke: "#ffd400", rx: 6, w: 120, h: 34 },
-  host:   { fill: "#23262d", stroke: "#8a93a5", rx: 6, w: 130, h: 36 },
-  cloud:  { fill: "#191c22", stroke: "#8a93a5", rx: 24, w: 160, h: 44 },
-};
-
-function esc(s) {
-  return String(s ?? "").replace(/[&<>"]/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-}
-
-function renderNetmap() {
-  const svg = $("#nm-svg");
-  let out = "";
-  for (const e of NM.edges) {
-    const a = NM_POS[e.a], b = NM_POS[e.b];
-    if (!a || !b) continue;
-    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    out += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"
-      stroke="${e.kind === "l3" ? "#5a647a" : "#3d4657"}" stroke-width="2"
-      ${e.kind === "l3" ? 'stroke-dasharray="7,5"' : ""}/>`;
-    if (e.labels.length)
-      out += `<text x="${mx}" y="${my - 6}" fill="#9db4d0" font-size="11"
-        text-anchor="middle">${esc(e.labels.join("  "))}</text>`;
-    for (const [p, q, name] of [[a, b, e.a_if], [b, a, e.b_if]]) {
-      if (!name) continue;
-      const t = 0.24;
-      out += `<text x="${p.x + (q.x - p.x) * t}" y="${p.y + (q.y - p.y) * t - 4}"
-        fill="#6d7890" font-size="10" text-anchor="middle">${esc(name)}</text>`;
-    }
-  }
-  for (const n of NM.nodes) {
-    const p = NM_POS[n.key], st = NM_STYLE[n.kind] || NM_STYLE.host;
-    if (!p) continue;
-    const off = n.managed && !n.online;
-    out += `<g data-nm="${esc(n.key)}" style="cursor:grab">
-      <title>${esc(n.label)} (${n.kind})${n.detail?.length ? "\n" + esc(n.detail.join("\n")) : ""}${off ? "\nOFFLINE: " + esc(n.error || "") : ""}</title>
-      <rect x="${p.x - st.w / 2}" y="${p.y - st.h / 2}" width="${st.w}" height="${st.h}"
-        rx="${st.rx}" fill="${st.fill}" stroke="${off ? "#ff3b30" : st.stroke}"
-        stroke-width="${n.managed ? 2 : 1.2}" ${n.kind === "cloud" ? 'stroke-dasharray="6,4"' : ""}/>
-      <text x="${p.x}" y="${p.y + (n.detail?.length ? -2 : 4)}" fill="#dde3ec"
-        font-size="13" font-weight="600" text-anchor="middle">${esc(n.label)}</text>
-      ${n.detail?.length ? `<text x="${p.x}" y="${p.y + 13}" fill="#8a93a5"
-        font-size="10" text-anchor="middle">${esc(n.detail[0])}${n.detail.length > 1 ? " …" : ""}</text>` : ""}
-    </g>`;
-  }
-  svg.innerHTML = out;
-  // dragging
-  let drag = null;
-  svg.onpointerdown = (ev) => {
-    const g = ev.target.closest("[data-nm]");
-    if (!g) return;
-    drag = g.dataset.nm;
-    svg.setPointerCapture(ev.pointerId);
-  };
-  svg.onpointermove = (ev) => {
-    if (!drag) return;
-    const r = svg.getBoundingClientRect();
-    NM_POS[drag] = { x: ev.clientX - r.left, y: ev.clientY - r.top };
-    renderNetmap();
-  };
-  svg.onpointerup = () => (drag = null);
-}
-$("#nm-refresh").addEventListener("click", (e) => busy(e.target, loadNetmap));
-
 // ---------- UniFi controller ----------
 async function loadUnifi() {
   try {
@@ -2965,7 +2916,7 @@ async function loadUnifi() {
       <table><thead><tr><th>Device</th><th>Model</th><th>IP</th><th>State</th><th>Version</th><th>PoE in use</th></tr></thead>
       <tbody>${d.devices.map((x) => `<tr>
         <td>${x.name}</td><td>${x.model || ""}</td><td>${x.ip || ""}</td>
-        <td>${x.state === 1 ? "online" : `<span style="color:#ff3b30">offline</span>`}</td>
+        <td>${x.state === 1 ? "online" : `<span style="color:var(--red)">offline</span>`}</td>
         <td>${x.version || ""}</td>
         <td>${x.ports.filter((p) => p.poe_power > 0).length || ""}</td>
       </tr>`).join("")}</tbody></table>
@@ -3010,7 +2961,7 @@ async function loadUnifiTab() {
   box.innerHTML = d.devices.map((dev) => {
     const head = `<h2 style="margin-top:14px">${dev.name}
       <span class="hint" style="margin-left:8px">${dev.model || ""} · ${dev.ip || "?"} ·
-        ${dev.state === 1 ? "online" : '<span style="color:#ff3b30">OFFLINE</span>'} ·
+        ${dev.state === 1 ? "online" : '<span style="color:var(--red)">OFFLINE</span>'} ·
         v${dev.version || "?"}</span>
       <span class="right">
         <button class="small" data-uflocate="${dev.mac}" title="blink this device's LED">Locate</button>
@@ -3084,7 +3035,7 @@ function renderUnifiClients() {
       return (x < y ? -1 : x > y ? 1 : 0) * UFC_SORT.dir;
     })
     .slice(0, 200)
-    .map((c) => `<tr${c.blocked ? ' style="color:#ff3b30"' : ""}>
+    .map((c) => `<tr${c.blocked ? ' style="color:var(--red)"' : ""}>
       <td>${c.name || ""}${c.blocked ? " (BLOCKED)" : ""}</td>
       <td>${c.ip || ""}</td>
       <td class="mono">${c.mac}${c.oui ? ` <span class="hint" style="margin:0">(${c.oui.slice(0, 24)})</span>` : ""}</td>
@@ -3127,7 +3078,7 @@ async function loadUnifiNets() {
   </tr>`).join("") || `<tr><td colspan="5">none</td></tr>`;
   $("#ufw-table tbody").innerHTML = d.wlans.map((w) => `<tr>
     <td>${w.ssid}</td>
-    <td>${w.enabled ? "on" : '<span style="color:#ff3b30">off</span>'}</td>
+    <td>${w.enabled ? "on" : '<span style="color:var(--red)">off</span>'}</td>
     <td>${w.security || ""}</td><td>${w.network || ""}</td>
     <td>${[w.guest ? "guest" : "", w.hidden ? "hidden" : ""].filter(Boolean).join(" ")}</td>
   </tr>`).join("") || `<tr><td colspan="5">none</td></tr>`;
@@ -3149,7 +3100,7 @@ async function loadUnifiNets() {
   $("#ufp-table tbody").innerHTML = d.port_forwards.map((p) => `<tr>
     <td>${p.name || ""}</td><td>${p.proto || ""}</td><td>${p.dst_port || ""}</td>
     <td class="mono">${p.fwd}</td>
-    <td>${p.enabled ? "on" : '<span style="color:#ff3b30">off</span>'}</td>
+    <td>${p.enabled ? "on" : '<span style="color:var(--red)">off</span>'}</td>
   </tr>`).join("") || `<tr><td colspan="5">no port forwards</td></tr>`;
   $("#uft-rules").textContent = d.traffic_rules.length
     ? `Plus ${d.traffic_rules.length} v2 traffic rule(s): ` +
@@ -3259,8 +3210,8 @@ async function loadDns() {
   const d = await api("/api/dns");
   const s = d.dns || {};
   $("#dns-badge").innerHTML = s.server
-    ? `<span style="color:#19e05e">answering queries</span>`
-    : `<span style="color:#ff3b30">server off</span>`;
+    ? `<span style="color:var(--green)">answering queries</span>`
+    : `<span style="color:var(--red)">server off</span>`;
   $("#dns-enabled").checked = !!s.server;
   $("#dns-lookup").checked = s.lookup !== false;
   $("#dns-domain").value = s.domain || "";

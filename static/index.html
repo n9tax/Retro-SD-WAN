@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Retro SD-WAN</title>
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 </head>
 <body>
+<div id="topbar">
 <header>
   <div class="brand">
     <span class="bell">&#9742;</span>
@@ -20,6 +22,12 @@
     <span id="conn-badge" class="badge off">offline</span>
     <button id="btn-refresh" title="Re-read running-config from the device">&#8635; Refresh</button>
     <button id="btn-save" class="accent" title="write memory">&#128190; Save to NVRAM</button>
+    <select id="theme-select" title="Colour theme (remembered in this browser)">
+      <option value="dark">Dark</option>
+      <option value="light">Light</option>
+      <option value="borland">Borland</option>
+    </select>
+    <button id="btn-logout" class="small" hidden>Log out</button>
   </div>
 </header>
 
@@ -46,12 +54,18 @@
   <button data-tab="billing" data-roles="router">Billing</button>
   <button data-tab="console" data-roles="router,switch,tc">Console</button>
   <button data-tab="config" data-roles="router,switch">Raw Config</button>
+  <button data-tab="backups" data-roles="router,switch,unifi,tc">Backups</button>
   <button data-tab="settings" data-roles="router,switch,unifi,tc">Devices</button>
 </nav>
+</div>
 
 <main>
   <section id="tab-dashboard" class="tab active">
     <div class="cards" id="dash-cards"></div>
+    <div class="panel" id="al-panel" hidden>
+      <h2>Needs attention <span id="al-count" class="hint" style="margin:0"></span></h2>
+      <div id="al-list"></div>
+    </div>
     <div class="panel" id="ext-grid-panel">
       <h2>Extensions
         <span class="right">
@@ -122,6 +136,51 @@
     <div class="panel" id="recent-panel" hidden>
       <h2>Recent calls</h2>
       <div id="recent-list" class="recent-list"></div>
+    </div>
+    <div class="panel" id="tr-panel">
+      <h2>Traffic
+        <span class="right">
+          <input id="tr-filter" placeholder="filter&hellip;" style="width:9em">
+          <label class="checkbox"><input id="tr-hide" type="checkbox" checked> hide unused</label>
+          <select id="tr-sort" title="order">
+            <option value="">device order</option>
+            <option value="busy">busiest first</option>
+            <option value="err">errors first</option>
+            <option value="drops">drops first</option>
+          </select>
+          <label class="checkbox"><input id="tr-live" type="checkbox" checked> live</label>
+          <select id="tr-interval" title="how often to read the device while this page is open">
+            <option value="10">10 s</option>
+            <option value="30" selected>30 s</option>
+            <option value="60">1 min</option>
+            <option value="300">5 min</option>
+          </select>
+          <button id="tr-refresh" class="small">&#8635;</button>
+        </span>
+      </h2>
+      <div class="cards" id="tr-cards"></div>
+      <h3 class="sub-h">All physical ports</h3>
+      <div id="tr-chart"></div>
+      <h3 class="sub-h">Dropped packets</h3>
+      <div id="tr-drops"></div>
+      <h3 class="sub-h">Ports</h3>
+      <div class="hint" id="tr-status">&hellip;</div>
+      <div class="table-scroll">
+        <table id="tr-table">
+          <thead><tr><th></th><th>Interface</th><th>Description</th><th>IP</th><th>Speed</th>
+            <th class="num">In</th><th class="num">Out</th><th>History</th><th class="num">Errors</th>
+            <th class="num" title="dropped packets counted by the device (since boot or the last clear counters); +n/s = climbing since the last poll">Drops</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="legend" style="margin-top:10px">
+        <span><i class="dot up"></i>up</span>
+        <span><i class="dot down"></i>down (should be up)</span>
+        <span><i class="dot err"></i>err-disabled</span>
+        <span><i class="dot idle"></i>nothing connected</span>
+        <span><i class="dot admin"></i>shut down</span>
+        <span class="dim">— small graph: <b class="rin">in</b> / <b class="rout">out</b>; grey rates are the device's own average; click a row for its charts</span>
+      </div>
     </div>
     <div class="panel">
       <h2>Device</h2>
@@ -343,7 +402,7 @@
       <div id="tc-modems"></div>
       <div class="legend">
         <span><i class="sw" style="background:#19e05e"></i>online</span>
-        <span><i class="sw" style="background:#e8a33d"></i>ringing / negotiating</span>
+        <span><i class="sw" style="background:var(--accent)"></i>ringing / negotiating</span>
         <span><i class="sw free"></i>idle</span>
         <span><i class="sw" style="background:#ff3b30"></i>busied out / fault</span>
         <span class="hint" style="margin:0">— click a modem for hang up / reset</span>
@@ -694,7 +753,7 @@
       </div>
       <div class="form-grid">
         <label style="grid-column: 1 / -1">Additional commands (any dial-peer subcommands, one per line)
-          <textarea id="pe-extra" rows="3" class="mono" style="width:100%;background:#10141a;color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 9px" placeholder="e.g.&#10;session transport udp&#10;voice-class codec 1"></textarea></label>
+          <textarea id="pe-extra" rows="3" class="mono" style="width:100%;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 9px" placeholder="e.g.&#10;session transport udp&#10;voice-class codec 1"></textarea></label>
       </div>
       <pre id="pe-current" class="mono-block" hidden></pre>
       <div class="form-grid">
@@ -869,7 +928,7 @@
         (after saving: Push provisioning files, then reboot the phone). One entry per
         line: <span class="mono">number | name | detail</span></p>
       <textarea id="dir-text" rows="10" class="mono"
-        style="width:100%;background:#10141a;color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 9px"></textarea>
+        style="width:100%;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:6px 9px"></textarea>
     </div>
   </section>
 
@@ -953,13 +1012,31 @@
   </section>
 
   <section id="tab-netmap" class="tab">
-    <div class="panel">
-      <h2>Network Map <button id="nm-refresh" class="small">&#8635;</button></h2>
-      <p class="hint">Built live from every configured device: CDP neighbors give the physical
-        links, interface configs put the subnets on them, and anything beyond our sight —
-        DHCP upstreams, default routes into the unknown — becomes a cloud. Drag nodes to
-        tidy the picture; hover for interface details.</p>
-      <svg id="nm-svg" style="width:100%;height:620px;background:#0b0e13;border:1px solid var(--line);border-radius:8px"></svg>
+    <div class="panel nm-panel" id="nm-panel">
+      <h2 class="nm-bar"><span class="nm-heading">Network Map</span>
+        <span class="right nm-controls">
+          <input id="nm-find" placeholder="find device / IP&hellip; &#9166;" style="width:12em">
+          <span class="nm-view-wrap">
+            <button id="nm-view" class="small" title="choose what the map shows">View &#9662;</button>
+            <div id="nm-view-menu" class="nm-view-menu" hidden></div>
+          </span>
+          <button id="nm-fit" class="small" title="zoom to fit">Fit</button>
+          <button id="nm-full" class="small" title="the map alone, full screen (F) — Esc leaves">&#x26F6; Full screen</button>
+          <button id="nm-relayout" class="small" title="discard saved positions and arrange automatically">Re-layout</button>
+          <button id="nm-refresh" class="accent small" title="ask every device again">&#8635; Discover</button>
+        </span>
+      </h2>
+      <p class="hint">Stored from the last <b>Discover</b>: CDP and LLDP neighbours give the
+        physical links and the phones, interface configs put the subnets on them, and anything
+        beyond sight (DHCP upstreams, default routes into the unknown) becomes a cloud. Gear
+        that's switched off stays on the map. Several links between the same two devices are
+        drawn as one thick <b>pipe</b>. Drag a device to move it; drag on open map to select
+        several and move them together; middle button (or Space + drag) pans, the wheel zooms.
+        Click a device to light up its links, <b>right-click</b> a link or device for
+        everything it carries, double-click a configured one for its dashboard.</p>
+      <div class="hint" id="nm-status"></div>
+      <div class="nm-stage"><svg id="nm-svg" class="nm-svg"></svg></div>
+      <div id="nm-detail" class="nm-detail" hidden></div>
     </div>
   </section>
 
@@ -1155,10 +1232,18 @@
       <pre id="sec-out" class="mono-block" hidden></pre>
     </div>
     <div class="panel">
-      <h2>This web app</h2>
+      <h2>This web app <span id="wa-state" class="hint" style="margin:0 0 0 8px"></span></h2>
       <div class="form-row">
+        <label>New password <input id="sec-uipw" type="password" autocomplete="new-password" style="width:14em"></label>
+        <label>Again <input id="sec-uipw2" type="password" autocomplete="new-password" style="width:14em"></label>
+        <button id="sec-signoff" class="danger small" hidden>Switch sign-in off</button>
+      </div>
+      <p class="hint">Changing it signs every other browser out. Phones and the router fetch
+        their files without signing in; they have nowhere to type a password.</p>
+      <div class="form-row">
+        <label title="written into every phone's config; leave blank to use whatever address your browser is on">Address phones and routers reach this app on
+          <input id="sec-apphost" placeholder="this page's address" style="width:12em"></label>
         <label class="checkbox"><input id="sec-https" type="checkbox"> serve over HTTPS (self-signed, needs app restart)</label>
-        <label>UI password <input id="sec-uipw" type="password" placeholder="blank = no login" style="width:10em"></label>
         <button id="sec-webapp-apply" class="accent small">Save</button>
       </div>
     </div>
@@ -1244,16 +1329,74 @@
     </div>
   </section>
 
+  <section id="tab-backups" class="tab">
+    <div class="panel">
+      <h2>Config backups
+        <span class="right">
+          <button id="bk-run" class="accent small">Back up all now</button>
+          <a class="button small" href="/api/backups.zip">&#8595; Zip: latest configs</a>
+          <a class="button small" href="/api/backups.zip?all=1">&#8595; Zip: every version</a>
+        </span>
+      </h2>
+      <p class="hint">Every device's running-config. A new version is stored only when the
+        config actually changed; lines that change on every read (timestamps, byte counts,
+        ntp clock-period) are ignored for that and left out of the diffs.</p>
+      <div class="form-row">
+        <label class="checkbox"><input id="bk-auto" type="checkbox"> automatic backup every</label>
+        <label><input id="bk-hours" type="number" min="1" max="720" style="width:5em"> hours</label>
+        <label>keep the last <input id="bk-keep" type="number" min="1" max="10000" style="width:5em"> versions per device</label>
+        <button id="bk-save" class="small">Save</button>
+      </div>
+      <div class="hint" id="bk-status"></div>
+      <div class="table-scroll"><table id="bk-table">
+        <thead><tr><th></th><th>Device</th><th>Last backup</th><th>Last change</th>
+          <th class="num">Versions</th><th>Status</th><th></th></tr></thead>
+        <tbody></tbody></table></div>
+    </div>
+    <div class="panel" id="bk-view" hidden>
+      <h2 id="bk-view-title"></h2>
+      <div class="form-row">
+        <label>Version <select id="bk-ver"></select></label>
+        <label>compared with <select id="bk-from"></select></label>
+        <button id="bk-show-diff" class="small">Diff</button>
+        <button id="bk-show-full" class="small">Full config</button>
+        <a class="button small" id="bk-dl" href="#" target="_blank">Open this version</a>
+      </div>
+      <div class="hint" id="bk-diff-sum"></div>
+      <pre id="bk-out" class="mono-block tall diff"></pre>
+    </div>
+  </section>
+
   <section id="tab-settings" class="tab">
     <div class="panel">
       <h2>Devices <button id="dev-add" class="accent small">+ Add device</button></h2>
-      <p class="hint">Every device gets its own connection (serial console or telnet).
-        Pick the active device from the selector in the header.</p>
+      <p class="hint">Every device gets its own connection (ssh, telnet or serial console).
+        Pick the active device from the selector in the header. Stored passwords show as
+        dots; type over them to change one.</p>
       <div id="dev-list"></div>
       <div class="btn-row">
         <button id="dev-save" class="accent">Save devices</button>
       </div>
       <pre id="set-out" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
+      <h2>Monitoring <span id="mon-state" class="hint" style="margin:0 0 0 8px"></span></h2>
+      <p class="hint">Devices with an SNMP community are read in the background and their
+        traffic is kept, whether or not anyone is watching. The rest are read over the command
+        line, only while their dashboard is open. On the device:
+        <span class="mono">snmp-server community NAME RO</span>.</p>
+      <div class="form-row">
+        <label class="checkbox"><input id="mon-bg" type="checkbox"> background polling, every</label>
+        <label><input id="mon-int" type="number" min="15" max="3600" style="width:5em"> s</label>
+        <span class="hint" style="margin:0">keep</span>
+        <label>full detail <input id="mon-raw" type="number" min="1" max="720" style="width:4.5em"> hours</label>
+        <label>5-minute <input id="mon-5m" type="number" min="1" max="366" style="width:4.5em"> days</label>
+        <label>hourly <input id="mon-1h" type="number" min="1" max="3660" style="width:4.5em"> days</label>
+        <button id="mon-save" class="accent small">Save</button>
+      </div>
+      <div class="table-scroll"><table id="mon-table">
+        <thead><tr><th></th><th>Device</th><th>Read over</th><th>Last poll</th><th>Note</th></tr></thead>
+        <tbody></tbody></table></div>
     </div>
     <div class="panel">
       <h2>UniFi controller</h2>
@@ -1274,5 +1417,9 @@
 
 <div id="toast"></div>
 <script src="app.js"></script>
+<script src="map.js"></script>
+<script src="traffic.js"></script>
+<script src="backups.js"></script>
+<script src="boot.js"></script>
 </body>
 </html>

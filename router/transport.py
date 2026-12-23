@@ -121,6 +121,51 @@ class TelnetTransport:
         return self.sock.getsockname()[0]
 
 
+def explain_ssh_error(text):
+    """ssh's own complaint -> what it means and what to do, or "" when
+    there's nothing to add. These are problems no ssh option can get round."""
+    t = (text or "").lower()
+    if "invalid key length" in t:
+        # OpenSSH refuses RSA keys under 1024 bits; RequiredRSASize can
+        # only be raised. Old IOS generated 512/768-bit keys by default.
+        return ("the device's SSH key is shorter than 1024 bits, which ssh refuses "
+                "(PuTTY still allows it). On the device: 'crypto key generate rsa "
+                "general-keys modulus 2048', then 'write memory' — or use telnet for it")
+    if "no matching" in t and ("key exchange" in t or "host key" in t or "cipher" in t):
+        return ("the device and ssh share no usable algorithms — the device's SSH is "
+                "very old; regenerate its key ('crypto key generate rsa modulus 2048') "
+                "and set 'ip ssh version 2'")
+    if "permission denied" in t:
+        return "the device rejected the login"
+    return ""
+
+
+_last_sweep = 0.0
+
+
+def _sweep_stale_files():
+    """Sessions still open when the app stops never close(), so their
+    askpass helper and ssh log stay in the temp dir. Once an hour, remove
+    ours that are older than 12 h (a live session's files are younger or
+    still in use by a running ssh — ssh has them open, unlinking is safe)."""
+    global _last_sweep
+    import glob
+    import os
+    import tempfile
+    import time
+    now = time.time()
+    if now - _last_sweep < 3600:
+        return
+    _last_sweep = now
+    for pat in ("cnm-askpass-*", "cnm-ssh-*.log"):
+        for path in glob.glob(os.path.join(tempfile.gettempdir(), pat)):
+            try:
+                if now - os.path.getmtime(path) > 12 * 3600:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+
 class SSHTransport:
     """SSH session to a Cisco device via the system OpenSSH client in a pty.
 
@@ -145,10 +190,17 @@ class SSHTransport:
         # Password via SSH_ASKPASS (no tty games — thread-safe): a tiny
         # helper that prints $CNM_SSH_PW; ssh runs it because
         # SSH_ASKPASS_REQUIRE=force.
+        _sweep_stale_files()
         fd, self._askpass = tempfile.mkstemp(prefix="cnm-askpass-")
         os.write(fd, b'#!/bin/sh\nprintf "%s" "$CNM_SSH_PW"\n')
         os.close(fd)
         os.chmod(self._askpass, stat.S_IRWXU)
+        # ssh's own log goes to a private file (mkstemp: mode 600, removed on
+        # close) at debug level: when a session stays silent it says how far
+        # ssh got, and when ssh quits it holds the reason ("Permission
+        # denied", "Unable to negotiate" ...) — the pty stays clean for the CLI.
+        fd, self._log = tempfile.mkstemp(prefix="cnm-ssh-", suffix=".log")
+        os.close(fd)
         env = dict(os.environ,
                    SSH_ASKPASS=self._askpass,
                    SSH_ASKPASS_REQUIRE="force",
@@ -178,7 +230,7 @@ class SSHTransport:
         self.proc = subprocess.Popen(
             ["ssh", "-tt", "-p", str(port),
              "-oStrictHostKeyChecking=no", "-oUserKnownHostsFile=/dev/null",
-             "-oLogLevel=ERROR", "-oNumberOfPasswordPrompts=1",
+             "-oLogLevel=DEBUG1", "-E", self._log, "-oNumberOfPasswordPrompts=1",
              f"-oConnectTimeout={connect_timeout}",
              "-oPreferredAuthentications=password,keyboard-interactive",
              "-oPubkeyAuthentication=no",
@@ -200,14 +252,64 @@ class SSHTransport:
             return data
         except BlockingIOError:
             if self.proc.poll() is not None:
-                raise ConnectionError(
-                    f"ssh exited with code {self.proc.returncode}")
+                raise ConnectionError(self._exit_message())
             return b""
         except OSError:
             if self.proc.poll() is not None:
-                raise ConnectionError(
-                    f"ssh exited with code {self.proc.returncode}")
+                raise ConnectionError(self._exit_message())
             return b""
+
+    def _exit_message(self):
+        why = self.last_error()
+        msg = f"ssh exited with code {self.proc.returncode}" + (f": {why}" if why else "")
+        hint = explain_ssh_error(why)
+        return f"{hint} ({msg})" if hint else msg
+
+    def log_text(self):
+        try:
+            with open(self._log, errors="replace") as f:
+                return f.read()[-40000:]
+        except OSError:
+            return ""
+
+    def last_error(self):
+        """ssh's own last complaint: its newest non-debug log line."""
+        lines = [l.strip() for l in self.log_text().splitlines()
+                 if l.strip() and not l.startswith("debug")]
+        return lines[-1] if lines else ""
+
+    # how far a silent session got, newest stage first: (log marker, meaning)
+    _STAGES = [
+        (("Entering interactive session", "channel 0: new session"),
+         "it logged in, but the device never showed a prompt — a login banner "
+         "or menu waiting for a key, an autocommand, or a stuck vty line"),
+        (("Authenticated to", "Authentication succeeded"),
+         "it logged in, but no session opened on the device"),
+        (("Next authentication method",),
+         "the device is still checking the password — a slow or unreachable "
+         "TACACS/RADIUS server, or it wants a different login method"),
+        (("SSH2_MSG_NEWKEYS received", "Server host key"),
+         "encryption was agreed, then the device went quiet before asking "
+         "for the password"),
+        (("Remote protocol version",),
+         "it stalled in the key exchange. A path-MTU black hole does this "
+         "(see README, Troubleshooting); so does an old or busy device that is "
+         "slow to do its half of the exchange"),
+        (("Connection established",),
+         "the device accepted the connection but never sent its SSH greeting "
+         "— its SSH server is stuck, or all vty lines are in use"),
+    ]
+
+    def stall_reason(self):
+        """Why the session is silent, in words, from ssh's debug log."""
+        log = self.log_text()
+        for marks, meaning in self._STAGES:
+            if any(m in log for m in marks):
+                break
+        else:
+            meaning = "the TCP connection to the SSH port never completed"
+        last = [l[len("debug1: "):] for l in log.splitlines() if l.startswith("debug1: ")]
+        return meaning + (f" (ssh's last step: {last[-1].strip()})" if last else "")
 
     def close(self):
         try:
@@ -218,10 +320,11 @@ class SSHTransport:
             self._os.close(self.master)
         except Exception:
             pass
-        try:
-            self._os.unlink(self._askpass)
-        except Exception:
-            pass
+        for path in (self._askpass, self._log):
+            try:
+                self._os.unlink(path)
+            except Exception:
+                pass
 
     def describe(self):
         return f"ssh {self.host}:{self.port}"

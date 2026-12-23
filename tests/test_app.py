@@ -1,0 +1,226 @@
+"""The whole app against the fake network (tests/fake_ios.py), through its
+own HTTP API:
+
+    .venv/bin/python tests/test_app.py
+
+- every phone page still answers, and a dial plan, ring group and IVR
+  number really land in the router's config and can be read back;
+- sign-in: what's closed, what stays open for phones, the failure limit;
+- passwords never reach the browser, and saving the masked form keeps them;
+- the stored map: discovered once, kept, offline gear stays on it.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sandbox                                   # noqa: E402
+
+PORT = 27001
+fake = subprocess.Popen([sys.executable, os.path.join(sandbox.HERE, "fake_ios.py"), str(PORT),
+                         "--down", "BARN-RT"], stdout=subprocess.PIPE, text=True)
+DEVS = json.loads(fake.stdout.readline())
+VG = "bell-vg"
+sandbox.config({"devices": DEVS, "backups": {"enabled": False},
+                "sip_trunk": {"caller_id": "12195550100", "password": "trunk-secret",
+                              "target": "dns:sip.example.net", "username": "u1"},
+                "unifi": {"url": "", "username": "", "password": "unifi-secret"},
+                "dial_plan": {"trunk_port": "0/3/0:23", "access_digit": "7",
+                              "unknown_to_trunk": True, "exclusions": [],
+                              "sip_trunk": {"password": "trunk-secret"}}})   # the old second copy
+import app as A                                  # noqa: E402
+
+
+def ok(r):
+    j = r.get_json(silent=True)
+    assert r.status_code == 200, (r.request.path, r.status_code, r.get_data(as_text=True)[:400])
+    return j
+
+
+def show(c, cmd, device=VG):
+    return ok(c.post("/api/command", json={"command": cmd, "device": device}))
+
+
+def test_phone_pages(c):
+    """Every GET the phone tabs make."""
+    q = f"?device={VG}"
+    for path in ("state", "t1", "ethernet", "interfaces", "ospf", "dns", "routing", "routing/table",
+                 "routing/metrics", "dialpeers", "dialplan", "siptrunk", "ringgroup", "voiceports",
+                 "phones", "phones/status", "phones/directory", "phones/xmlurls", "phones/screenart",
+                 "ivr", "security", "dsp", "cdr", "linkstate", "linkstate/events", "config/raw",
+                 "traffic", "monitoring", "backups", "settings", "netmap", "capture/status"):
+        ok(c.get(f"/api/{path}{q}"))
+    for path in ("xml/menu.xml", "xml/dir.xml", "xml/extensions.xml", "xml/calls.xml", "xml/idle.xml",
+                 "prov/spadir.xml"):
+        r = c.get(f"/api/{path}{q}")
+        assert r.status_code == 200 and b"CiscoIPPhone" in r.data, (path, r.status_code, r.data[:200])
+    t1 = ok(c.get("/api/t1" + q))["controllers"]
+    assert t1[0]["id"] == "0/3/0" and t1[0]["pri_group"]["timeslots"] == "18-24", t1
+    ph = ok(c.get("/api/phones" + q))["phones"]
+    assert {(p["protocol"], p["number"]) for p in ph} == {("sip", "3230"), ("sip", "3231"), ("sccp", "3240")}, ph
+    st = ok(c.get("/api/phones/status" + q))
+    ext = {x["number"]: x["state"] for x in st["extensions"]}
+    assert ext["3200"] == "connected" and ext["3201"] == "idle", ext
+    slot = [s for s in st["pri"]["slots"] if s["n"] == 18][0]
+    assert slot["busy"] and slot["call"]["calling"] == "3200", slot
+    calls = {(x["caller"], x["called"]) for x in st["recent"]}
+    assert calls == {("3230", "3200"), ("3201", "5550100")}, st["recent"][:2]
+    print("phone pages OK")
+
+
+def test_phone_changes(c):
+    """Changes made in the app arrive in the router's config."""
+    plan = {"trunk_port": "0/3/0:23", "access_digit": "7", "unknown_to_trunk": True, "exclusions": []}
+    r = ok(c.post("/api/dialplan", json={"device": VG, "plan": plan}))
+    assert r["ok"] and not r["errors"], r["errors"]
+    peers = {p["tag"]: p for p in ok(c.get(f"/api/dialplan?device={VG}"))["managed_peers"]}
+    assert peers[900]["pattern"] == "7T", peers
+    # applying the same plan again rebuilds it, it doesn't pile up
+    ok(c.post("/api/dialplan", json={"device": VG, "plan": plan}))
+    again = {p["tag"]: p for p in ok(c.get(f"/api/dialplan?device={VG}"))["managed_peers"]}
+    assert again == peers, again
+    r = ok(c.post("/api/ringgroup", json={"device": VG, "members": ["3200", "3230"]}))
+    assert r["ok"], r["errors"]
+    assert ok(c.get(f"/api/ringgroup?device={VG}"))["members"] == ["3200", "3230"]
+    ivr = ok(c.get(f"/api/ivr?device={VG}"))
+    assert ivr["apps"][0]["name"] == "operator" and ivr["flash_free"] == 102400000, ivr["apps"]
+    ok(c.post("/api/phones/directory", json={"entries": [{"name": "Front desk", "number": "3230"}]}))
+    print("phone changes OK")
+
+
+def test_console(c):
+    """The console follows config mode, and show still works inside it."""
+    assert show(c, "configure terminal")["prompt"] == "BELL-VG(config)#"
+    assert show(c, "interface GigabitEthernet0/0")["prompt"].startswith("BELL-VG(config-if")
+    r = show(c, "show version")
+    assert "uptime is" in r["output"] and "(config" in r["prompt"], r
+    assert show(c, "end")["prompt"] == "BELL-VG#"
+    # the shared session left in config mode doesn't break the other pages
+    show(c, "configure terminal")
+    ok(c.post("/api/refresh", json={"device": VG}))
+    assert ok(c.get(f"/api/t1?device={VG}"))["controllers"]
+    print("console OK")
+
+
+def test_secrets(c):
+    s = ok(c.get("/api/settings"))
+    text = json.dumps(s)
+    stored = json.load(open(A.CONFIG_PATH))
+    for d in stored["devices"]:
+        d.update(login_username="admin", login_password="router-secret", snmp_community="read-secret")
+    stored["ui_password"] = ""
+    A.save_settings(stored)
+    s = ok(c.get("/api/settings"))
+    text = json.dumps(s)
+    text += json.dumps(ok(c.get(f"/api/dialplan?device={VG}")))
+    text += json.dumps(ok(c.get(f"/api/siptrunk?device={VG}"))) + json.dumps(ok(c.get("/api/unifi/config")))
+    for secret in ("router-secret", "read-secret", "trunk-secret", "unifi-secret"):
+        assert secret not in text, secret
+    # the form comes back masked: passwords stay, a retyped one changes
+    s["devices"][0]["login_password"] = "new-secret"
+    ok(c.post("/api/settings", json={"devices": s["devices"]}))
+    now = json.load(open(A.CONFIG_PATH))
+    assert now["devices"][0]["login_password"] == "new-secret"
+    assert now["devices"][1]["login_password"] == "router-secret"
+    assert now["devices"][1]["snmp_community"] == "read-secret"
+    assert now["sip_trunk"]["password"] == "trunk-secret"
+    assert oct(os.stat(A.CONFIG_PATH).st_mode & 0o777) == "0o600"
+    # a password somebody clears is cleared
+    s["devices"][1]["login_password"] = ""
+    ok(c.post("/api/settings", json={"devices": s["devices"]}))
+    assert json.load(open(A.CONFIG_PATH))["devices"][1]["login_password"] == ""
+    for d in now["devices"]:
+        d.update(login_username="", login_password="")
+    A.save_settings(now)
+    print("secrets OK")
+
+
+def test_sign_in():
+    c = A.app.test_client()
+    assert ok(c.get("/api/devices"))["sign_in"] is False
+    s = A.load_settings()
+    s["ui_password"] = "open sesame"
+    A.save_settings(s)
+    r = c.get("/api/devices")
+    assert r.status_code == 401 and r.get_json()["login"], r.data
+    r = c.get("/")
+    assert r.status_code == 302 and r.headers["Location"].startswith("/login.html?next="), r.headers
+    for path in ("/login.html", "/style.css", "/theme.js"):
+        assert c.get(path).status_code == 200, path
+    # a phone has nowhere to type a password
+    assert c.get("/api/xml/menu.xml").status_code == 200
+    assert c.get("/api/prov/spadir.xml").status_code == 200
+    # ... but those paths don't reach anything else
+    for path in ("/api/media/../../config.json", "/api/media/%2e%2e/config.json",
+                 "/api/prov/../settings", "/api/prov/..%2f..%2fconfig.json"):
+        r = c.get(path)
+        assert r.status_code != 200 or b"devices" not in r.data, (path, r.status_code)
+    assert c.post("/api/login", json={"password": "wrong"}).status_code == 401
+    ok(c.post("/api/login", json={"password": "open sesame"}))
+    ok(c.get("/api/devices"))
+    # another browser isn't in; changing the password signs this one out
+    assert A.app.test_client().get("/api/devices").status_code == 401
+    s["ui_password"] = "something else"
+    A.save_settings(s)
+    assert c.get("/api/devices").status_code == 401
+    ok(c.post("/api/login", json={"password": "something else"}))
+    ok(c.post("/api/logout"))
+    assert c.get("/api/devices").status_code == 401
+    # guessing gets slowed down, even with the right one at the end
+    for _ in range(5):
+        c.post("/api/login", json={"password": "guess"})
+    r = c.post("/api/login", json={"password": "something else"})
+    assert r.status_code == 429, r.status_code
+    s["ui_password"] = ""
+    A.save_settings(s)
+    print("sign-in OK")
+
+
+def test_map(c):
+    assert not ok(c.get("/api/netmap")).get("graph")            # nothing until Discover
+    m = ok(c.post("/api/netmap/refresh", json={}))
+    nodes = {n["key"]: n for n in m["graph"]["nodes"]}
+    assert nodes[VG]["online"] and not nodes["barn-rt"]["online"], nodes["barn-rt"]
+    assert nodes["SEP00AABBCC3230"]["kind"] == "phone" and nodes["Polycom-3231"]["kind"] == "phone"
+    ok(c.post("/api/netmap/layout", json={"positions": {VG: {"x": 10, "y": 20}}}))
+    m = ok(c.get("/api/netmap"))
+    assert m["positions"][VG] == {"x": 10, "y": 20} and m["discovered_at"]
+    assert len(m["graph"]["nodes"]) == len(nodes)
+    print("map OK")
+
+
+def test_switch_ports(c):
+    d = ok(c.get("/api/switch/overview?device=core-sw"))
+    ports = {p["port"]: p for p in d["ports"]}
+    assert len(ports) == 6 and ports["Gi1/0/4"]["status"] == "err-disabled", ports
+    assert ports["Gi1/0/5"]["poe_power"] == 6.3 and "SEP00AABBCC3230" in ports["Gi1/0/5"]["neighbor"]
+    assert [v["id"] for v in d["vlans"]] == [10, 20, 30, 40, 50, 60, 70, 80]
+    print("switch ports OK")
+
+
+def test_app_host(c):
+    """The address baked into phone files is the configured one."""
+    s = A.load_settings()
+    s["app_host"] = "192.0.2.80"
+    A.save_settings(s)
+    r = ok(c.get(f"/api/phones/xmlurls?device={VG}"))
+    assert "192.0.2.80" in json.dumps(r), r
+    print("app host OK")
+
+
+try:
+    time.sleep(0.5)
+    client = A.app.test_client()
+    test_phone_pages(client)
+    test_phone_changes(client)
+    test_console(client)
+    test_secrets(client)
+    test_map(client)
+    test_switch_ports(client)
+    test_app_host(client)
+    test_sign_in()
+    print("ALL PASS")
+finally:
+    fake.kill()
