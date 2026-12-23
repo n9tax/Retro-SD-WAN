@@ -1,3 +1,5 @@
+# For a git checkout run from its own .venv (a Raspberry Pi at a show).
+# On a server use the offline bundle: its install.sh writes the unit itself.
 [Unit]
 Description=Retro SD-WAN (retro telephony network manager)
 After=network-online.target
@@ -11,6 +13,8 @@ WorkingDirectory=/home/pi/Cisco-Network-Manager
 ExecStart=/home/pi/Cisco-Network-Manager/.venv/bin/python app.py
 Restart=on-failure
 RestartSec=5
+# lets the Capture tab use tcpdump without root
+AmbientCapabilities=CAP_NET_RAW
 
 [Install]
 WantedBy=multi-user.target

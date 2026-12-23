@@ -13,3 +13,11 @@ data/
 # audio prompts (large, and some clips are copyrighted) — TCL scripts stay
 media/*.au
 media/en/*.au
+
+# built by make-offline-bundle.sh / make-wheels.sh, unpacked by install.sh
+dist/
+wheels/
+runtime/
+python/
+
+GIT_Rules_for_Claude.txt

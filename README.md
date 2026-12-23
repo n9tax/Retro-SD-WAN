@@ -4,7 +4,7 @@ A self-hosted web GUI for reconfiguring Cisco IOS gear at retro-telephony
 shows — built around a Cisco 2851 voice router (`n9taxbell`) and a Catalyst
 3850 48-PoE switch, but generic to IOS/IOS-XE devices. Manages **multiple
 devices** (pick one in the header selector), each over its own **serial
-console** or **telnet vty**, and serves a browser UI for the common
+console**, **ssh** or **telnet**, and serves a browser UI for the common
 show-floor jobs:
 
 - **T1 / PRI provisioning** — set framing/linecode/clock/cablelength and carve the
@@ -15,6 +15,15 @@ show-floor jobs:
   - **data channel-groups** (Serial x:N interfaces with PPP or HDLC and an IP address).
   The GUI validates overlaps/group-number collisions, previews the exact IOS
   commands, and applies them only when you say so.
+- **Dashboard** — what needs attention across every device (ports err-disabled,
+  errors or drops rising, devices not answering), then live traffic per port with
+  small graphs. With SNMP history on, the graphs go back up to a year.
+- **Map** — drawn from CDP, LLDP and the interface configs of every device, phones
+  included. It is stored, so it opens at once and gear that's switched off stays on
+  it; **Discover** asks the devices again. Drag devices around, zoom, go full screen,
+  right-click a link for the networks it carries.
+- **Backups** — every device's running-config once a day (or on demand). A version is
+  kept only when something changed; compare any two, or download the lot as a zip.
 - **Ethernet** (router) — view GE ports/loopbacks/SVIs, edit IPs and descriptions,
   and create 802.1Q subinterfaces (e.g. a management VLAN with its own IP subnet
   for administering switches and other devices).
@@ -49,16 +58,19 @@ show-floor jobs:
 - **Security** — per-device audit cards plus one-click fixes: enable secret / vty /
   console / local-user passwords, SSHv2 enablement (key generation, vty transport),
   management ACL on the vtys, password-encryption, http-server off, MOTD banner.
-  The app itself can serve HTTPS (self-signed) and take a UI password; it can also
-  connect to devices over SSH (paramiko) once you flip a device's transport.
+  The app itself can serve HTTPS (self-signed) and ask for a password (see
+  *Signing in*).
 - **Voice ports** — see every FXS/FXO/PRI port and which dial peers point at it.
 - **Simulated billing** — pull `show call history voice` over serial or a TCP/IP
   (telnet) connection, dedupe legs into calls in a local SQLite store, rate them
   ($/min, 60-s rounding), export CSV. Optional auto-poll keeps collecting while
   the show runs.
-- **Exec console** — run arbitrary show/debug/csim commands from the browser
+- **Exec console** — run show/debug/csim commands from the browser, or type
+  `conf t` and configure; the prompt follows the mode you're in
   (`reload`/`erase` are blocked).
 - **Raw config** — view and download a backup of the running-config.
+- **Themes** — Dark, Light or Borland (blue, text-mode font), picked in the header
+  and remembered per browser.
 - **Save to NVRAM** button = `write memory`. Nothing is saved to startup-config
   until you press it.
 
@@ -69,10 +81,70 @@ show-floor jobs:
 ```
 
 Then open http://localhost:8080 (binds 0.0.0.0 so any machine on the show LAN
-can reach it — set a UI password on the Security tab, or keep it on a trusted
+can reach it — set a password on the Security tab, or keep it on a trusted
 network). First run creates `.venv/` and installs the requirements. Settings
 live in `config.json` (copy `config.example.json` and edit); collected call
-records live in `data/cdr.sqlite`.
+records live in `data/cdr.sqlite`. To keep both somewhere else, set
+`RETRO_SDWAN_HOME` to a folder that holds `config.json` and `data/`.
+
+### Signing in
+
+Off until you set a password: **Security → This web app**. After that every page and
+API call needs it, repeated wrong guesses are slowed down, and changing it signs every
+other browser out. Three paths stay open because a phone or router has nowhere to type
+a password: `/api/prov/` (phone config files), `/api/media/` and `/api/xml/`. Phone
+config files can contain SIP passwords, so keep the app on a network you trust.
+
+Forgot it? Set `"ui_password": ""` in `config.json` and restart.
+
+Stored device passwords are never sent to the browser; they show as dots.
+
+### Traffic history (SNMP)
+
+Without SNMP, traffic is read over the device's command line while somebody is looking
+at the dashboard. Give a device a read-only community and it is polled in the
+background and the history kept (every sample for two days, then averages, up to a year):
+
+```
+access-list 98 permit <address of this app>
+snmp-server community <something> RO 98
+```
+
+then type the same community on the Devices tab. Interval and how long to keep are
+under **Monitoring** there.
+
+## Installing on a server
+
+The offline bundle carries its own Python and packages, so the server (x86_64 Linux with
+systemd) needs no internet and nothing installed.
+
+```sh
+./deploy.sh user@server            # build, copy over ssh, install as a service
+./deploy.sh user@server --media    # ...and copy this machine's media/*.au too
+```
+
+or by hand:
+
+```sh
+./make-offline-bundle.sh                                   # here
+sudo tar xzf retro-sdwan-offline-*.tar.gz -C /opt          # on the server
+sudo /opt/retro-sdwan/install.sh --service
+```
+
+It runs as the service `retro-sdwan` under its own account with no login. Repeat the
+same steps to update: `config.json`, `data/` and your own `media/` files stay.
+`sudo ./install.sh --uninstall` removes the service and leaves the files.
+
+Moving an existing setup: copy `config.json`, `data/directory.json` and `media/*.au` to
+`/opt/retro-sdwan`, run `install.sh --service` again (it fixes the ownership), then:
+
+1. **Security → Address phones and routers reach this app on**: the new address.
+2. **Phones → Push provisioning files** and re-apply the XML service URLs. The old
+   address is baked into every phone's files.
+3. Allow the new address in any management ACL and SNMP access list on the devices.
+
+Optional packages on the server: `tcpdump` (Capture tab), `tshark` (capture from a
+switch port over ERSPAN), `ffmpeg` (convert uploaded audio to `.au`).
 
 ## Deploying at a show (Raspberry Pi)
 
@@ -118,18 +190,21 @@ Show-day checklist:
 3. Push provisioning files (Phones tab) if router flash was swapped/erased.
 4. Audio prompts (`media/*.au`) are not in the git repo — copy your `media/`
    folder onto the Pi alongside the code, then push files from the IVR tab.
-5. Set a UI password (Security tab) — the whole show LAN can reach this app.
+5. Set a password (Security tab) — the whole show LAN can reach this app.
 6. `write memory` on the devices once everything checks out (💾 button).
 
 ## Devices & transports
 
 Devices are configured on the **Devices** tab (stored in `config.json`): name,
-role (router/switch), and per-device transport —
+role (router, switch, UniFi, Total Control), and per-device transport —
 
 - **serial**: a console cable (`/dev/ttyS0`, `/dev/ttyUSB0`, ...). Your user must
   be in the `uucp` (or `dialout`) group.
-- **telnet**: any vty-reachable IP. Use serial to bootstrap a device, then give
-  it a management IP and switch to telnet for speed.
+- **ssh**: what new devices start with. Uses the system's `ssh`, including the old
+  ciphers a 2851 needs. When a login fails the message says why (wrong password,
+  nothing listening, no common cipher…).
+- **telnet**: any vty-reachable IP, for gear without ssh. Use serial to bootstrap a
+  device, then give it a management IP and switch.
 
 ## Billing notes
 
@@ -155,5 +230,26 @@ router/parser.py     running-config -> structured model
 router/generate.py   desired state -> IOS command diffs (T1, ethernet, dial peers)
 router/switch.py     Catalyst port/PoE/VLAN parsing + port config generation
 router/cdr.py        call-history parsing + SQLite billing store
+router/netmap.py     CDP/LLDP + configs -> map
+router/traffic.py    interface counters -> rates and alerts
+router/snmp.py       SNMP v2c client; history.py keeps what it reads
+router/backup.py     config versions and diffs
+router/auth.py       sign-in cookie and failed-attempt limits
 static/              single-page GUI (vanilla JS, no build step)
+tests/               run against a fake Cisco network, no hardware needed
+```
+
+## Tests
+
+```sh
+.venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag
+node tests/test_layout.js
+```
+
+They use a temporary folder instead of your `config.json` and `data/`, and talk only to
+the fake devices in `tests/fake_ios.py`. That file also runs by itself, to click around
+in the app without gear:
+
+```sh
+.venv/bin/python tests/fake_ios.py 27201 --snmp ro    # prints the devices for config.json
 ```

@@ -8,8 +8,16 @@ no build step, Python venv in `.venv/`.
 - Start: `.venv/bin/python app.py` (port 8080, binds 0.0.0.0)
 - Restart: `fuser -k 8080/tcp` then start again (NEVER pgrep-kill — it can
   match your own shell). Check JS with `node --check static/app.js`.
-- Deps: flask, pyserial (paramiko installed but unused — system OpenSSH is
-  the ssh transport). See README for Pi deploy + systemd unit in `deploy/`.
+- Deps: flask, pyserial (system OpenSSH is the ssh transport). See README for
+  Pi deploy + systemd unit in `deploy/`.
+- Server install: `./deploy.sh user@host` = offline bundle (own Python) into
+  `/opt/retro-sdwan`, service + account `retro-sdwan`. Updates keep
+  config.json, data/, media/*.au.
+- Tests: `.venv/bin/python tests/test_*.py` one at a time, `node
+  tests/test_layout.js`. ALWAYS through `tests/sandbox.py` (sets
+  `RETRO_SDWAN_HOME` to a temp folder before `import app`): importing app
+  with the real config.json reaches real routers and the real billing DB.
+  Background pollers start only under `__main__`.
 
 ## Files that do NOT travel via git (copy by hand to a new machine)
 Each machine needs its OWN clone and its OWN `.venv` — never share the
@@ -38,6 +46,21 @@ and shared sqlite over a synced folder risks corruption).
   provisioning files — run "push files" on the Phones tab after moving the
   app to a new host (`_app_url()` handles IP/port; IOS http client omits
   the port unless appended).
+
+## Front end + monitoring (ported from Pseudo-SD-WAN, Dec 2026)
+- Scripts load app -> map -> traffic -> backups -> boot; `TAB_LOADERS` and
+  start-up are in boot.js. Colours only through the CSS variables in
+  style.css: three themes (`data-theme` dark/light/borland).
+- Unlike Pseudo, device logins ARE stored (billing polls unattended). They
+  go to the browser as dots (`_SECRET_MASK`); saving dots keeps the stored value.
+- Sign-in is one shared `ui_password`, cookie `retro_sdwan` signed with
+  `data/secret_key`. `/api/prov/`, `/api/media/`, `/api/xml/` stay open.
+- `app_host` in config.json = address baked into phone files; blank = the
+  address the browser used.
+- Map is stored in `data/netmap.json`; only Discover asks devices.
+- Traffic: SNMP v2c when a device has a community (history in
+  `data/history.sqlite`), else `show interfaces` while someone's looking.
+- Role `tc` isn't IOS: skipped by traffic and backups (`ios_devices()`).
 
 ## App-owned router objects (regenerated, don't hand-edit)
 - Dial peers 899-999 are wiped+rebuilt by the dial plan EXCEPT 920-922:
@@ -145,9 +168,8 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - User prefers app features over hand-fixing the router ("fix the program
   so it does what I need"). Config changes are running-config only — remind
   about `write memory` after milestones. Clear billing DB before the show.
-- Offline tests live in the session scratchpad (test_offline.py etc.);
-  pattern: import router modules, feed canned `show` output, assert
-  generated commands. Test IOS syntax on the real router before baking
+- Offline tests live in `tests/`; new show commands go into
+  `tests/fake_ios.py`. Test IOS syntax on the real router before baking
   commands into generators.
 
 ## Remote packet capture (ERSPAN) — router/capture.py, Capture tab
