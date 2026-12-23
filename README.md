@@ -206,6 +206,43 @@ role (router, switch, UniFi, Total Control), and per-device transport —
 - **telnet**: any vty-reachable IP, for gear without ssh. Use serial to bootstrap a
   device, then give it a management IP and switch.
 
+## Call audit
+
+The **Call Audit** tab answers "can everything call everything?". It reads every router,
+then follows a call from each phone to each number the way IOS would: which dial peer
+matches, which digits go out, what the router at the far end does with them. It places no
+calls and changes nothing.
+
+1. **Read the routers and check** once, so their T1 ports are known.
+2. Under *Phone systems this app doesn't manage*, add the show phone company (tick the
+   directory box to use the show directory's numbers) and any other PBX. Under *Circuits*,
+   add each T1 and what is at both ends. SIP peers between your routers are found by
+   address.
+3. Check again. The table shows who can reach whom; each problem below it
+   opens to show where the call died.
+
+It finds missing routes, stripped digits, calls that get a second dial tone (no
+`direct-inward-dial`), patterns that cut dialing short, loops, blocked ranges, duplicate
+numbers and T1s that are down. *Suggested dial peers* are commands to look over and paste;
+the audit is repeated with them in place to show what they'd fix.
+
+To plan a new number, type it, pick its router and press **Check this number**.
+
+A router that doesn't answer is audited from its last backup. SIP registration
+passwords, codecs and busy channels aren't checked, so make a few real calls too.
+
+### Circuit IDs
+
+`101/T1/BELL/INTL` = circuit 101, a T1 between BELL and INTL. The number is the identity:
+1xx T1, 2xx SIP, 3xx Ethernet, 4xx other, and a deleted number isn't given out again. The
+codes are set under *Names for the ends*; renaming one rewrites every ID. What rides on a T1
+shares its number (`101/PRI/BELL/INTL`, `101/PPP/BELL/INTL`). Ports aren't part of the ID, so
+moving a cable doesn't change it.
+
+*Put the IDs on the routers* shows the descriptions first and sends them only when you press
+the button for that router. Two routers with the same number on a T1 are then linked by
+themselves.
+
 ## Billing notes
 
 The router only keeps a limited call-history table. For a long show day either
@@ -229,6 +266,8 @@ router/session.py    IOS session: login/enable/prompt sync, exec + config mode
 router/parser.py     running-config -> structured model
 router/generate.py   desired state -> IOS command diffs (T1, ethernet, dial peers)
 router/switch.py     Catalyst port/PoE/VLAN parsing + port config generation
+router/callaudit.py  follows calls across routers on paper (Call Audit tab)
+router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/cdr.py        call-history parsing + SQLite billing store
 router/netmap.py     CDP/LLDP + configs -> map
 router/traffic.py    interface counters -> rates and alerts
@@ -242,7 +281,8 @@ tests/               run against a fake Cisco network, no hardware needed
 ## Tests
 
 ```sh
-.venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag
+.venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag,
+                                         # test_callaudit
 node tests/test_layout.js
 ```
 

@@ -14,6 +14,7 @@ const TAB_LOADERS = {
   tc: loadTc,
   tcusers: loadTcUsers,
   routing: loadPeers,
+  callaudit: loadCallAudit,
   phones: loadPhones,
   ports: async () => { await loadPorts(); loadDsp().catch(() => {
     $("#dsp-out").textContent = "couldn't read DSP info"; }); },

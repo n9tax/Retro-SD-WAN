@@ -35,7 +35,9 @@ from router.generate import (generate_t1_commands, generate_dial_peer_commands,
                              DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
 from router import auth as authmod
 from router import backup as backupmod
+from router import callaudit as auditmod
 from router import cdr as cdrmod
+from router import circuits as circuitsmod
 from router import history as historymod
 from router import netmap as netmapmod
 from router import snmp as snmpmod
@@ -106,6 +108,11 @@ DEFAULT_SETTINGS = {
     # every device's running-config, automatically every interval_hours (and
     # on demand), keeping the last `keep` versions
     "backups": {"enabled": True, "interval_hours": 24, "keep": 100},
+    # what the call audit can't read from a config: the circuits between
+    # places (router/circuits.py), a short code for each place, and the
+    # numbers on phone systems the app doesn't manage. retired = circuit
+    # numbers that were deleted and aren't given out again.
+    "call_audit": {"circuits": [], "codes": {}, "systems": [], "retired": []},
     "phones": {
         "gmt_offset_sec": -18000,   # phone display timezone (UTC-5)
         "models": {},               # flat MAC -> phones.PHONE_MODELS key
@@ -2001,6 +2008,276 @@ def api_dialpeers_apply():
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds,
                     "results": results, "errors": errors})
+
+
+# ---------------- call audit ----------------
+
+AUDIT_PATH = os.path.join(DATA_DIR, "callaudit.json")
+_audit_lock = threading.Lock()
+_audit_cache = {}        # device id -> {raw, live, t, how, error}
+
+
+def _audit_read(cfg):
+    """One router's config and line state. A router that doesn't answer is
+    audited from its last backup, and the report says so."""
+    dev = cfg["id"]
+    try:
+        raw = refresh_state(dev)["raw_config"]
+        if not backupmod.looks_complete(raw):
+            raise RouterError("the configuration came through incomplete")
+        sess = hub.session(dev)
+        live = {}
+        for key, cmd, parse in (
+                ("isdn", "show isdn status", auditmod.parse_isdn_status),
+                ("ports", "show voice port summary", auditmod.parse_port_types),
+                ("sip", "show sip-ua status registrar", auditmod.parse_sip_registrar),
+                ("ints", "show interfaces description", circuitsmod.parse_int_desc)):
+            live[key] = parse(sess.run(cmd, timeout=60).replace("\r", ""))
+        got = {"raw": raw, "live": live, "t": time.time(), "how": "live", "error": None}
+    except Exception as e:
+        got = {"raw": None, "live": {}, "t": None, "how": "none", "error": str(e)}
+        vers = _backups.versions(dev)
+        if vers:
+            got.update(raw=_backups.read(dev, vers[-1]["id"]), t=vers[-1]["t"], how="backup")
+    _audit_cache[dev] = got
+
+
+def _audit_places(s=None):
+    """{place: name} of everything a circuit can end on."""
+    s = s or load_settings()
+    out = {f"dev:{d['id']}": d.get("name") or d["id"] for d in s["devices"]}
+    out.update({f"sys:{x['id']}": x["name"] for x in s["call_audit"].get("systems") or []})
+    return out
+
+
+def _audit_net(refresh=False, read=True):
+    """-> (Network, {device id: how it was read}, circuits). read=False: only
+    what is already in memory."""
+    s = load_settings()
+    cfgs = [d for d in s["devices"] if d.get("role") == "router"]
+    todo = [d for d in cfgs if refresh or d["id"] not in _audit_cache] if read else []
+    if todo:
+        with ThreadPoolExecutor(max_workers=min(8, len(todo))) as ex:
+            list(ex.map(_audit_read, todo))
+    nodes, status = [], []
+    for d in cfgs:
+        c = _audit_cache.get(d["id"])
+        if not c:
+            continue
+        if c["raw"]:
+            nodes.append(auditmod.Node(d["id"], d.get("name") or d["id"], c["raw"], c["live"]))
+        status.append({"id": d["id"], "name": d.get("name") or d["id"], "how": c["how"],
+                       "t": c["t"], "error": c["error"]})
+    conf = s["call_audit"]
+    systems = []
+    for x in conf.get("systems") or []:
+        nums = auditmod.parse_numbers(x.get("numbers"))
+        if x.get("directory"):
+            nums += [e["number"] for e in _load_directory() if e["number"].isdigit()]
+        systems.append({"id": x["id"], "name": x["name"], "host": x.get("host") or "",
+                        "numbers": list(dict.fromkeys(nums))})
+    circuits = list(conf.get("circuits") or [])
+    codes = circuitsmod.all_codes(_audit_places(s), conf.get("codes"))
+    circuits += circuitsmod.found(nodes, codes, [f"sys:{x['id']}" for x in systems],
+                                  {c["num"] for c in circuits} | set(conf.get("retired") or []))
+    net = auditmod.Network(nodes, circuitsmod.trunks(circuits, nodes), systems,
+                           circuitsmod.names(circuits))
+    return net, status, circuits
+
+
+def _place_of(net):
+    """session target -> place, for matching dial peers to circuits"""
+    def f(node, target):
+        w = net.resolve(node, target)
+        return ({"node": "dev:", "sys": "sys:"}.get(w[0], "") + w[1]) if w and len(w) > 1 else None
+    return f
+
+
+def _circuit_view(net=None, circuits=None):
+    """The circuit list with IDs, state and labels, plus what the page needs
+    to edit it. Never talks to a router."""
+    s = load_settings()
+    if net is None:
+        net, _, circuits = _audit_net(read=False)
+    places = _audit_places(s)
+    chosen = s["call_audit"].get("codes") or {}
+    codes = circuitsmod.all_codes(places, chosen)
+    ports = {f"dev:{n.id}": {"T1": [c["id"] for c in n.parsed["controllers"]],
+                             "ETH": [i["name"] for i in n.parsed["interfaces"]
+                                     if re.match(r"(?i)(gig|fast|ten|eth)", i["name"])]}
+             for n in net.nodes.values()}
+    used = {(c[e]["place"], c[e]["port"]) for c in circuits for e in "az"}
+    loose = [{"place": f"dev:{n.id}", "name": n.name, "port": c["id"],
+              "rides": [f"{x['type']} {x['slots']}" for x in circuitsmod.services(n, c["id"])]}
+             for n in net.nodes.values() for c in n.parsed["controllers"]
+             if (f"dev:{n.id}", c["id"]) not in used and circuitsmod.services(n, c["id"])]
+    return {"loose": loose,
+            "rows": circuitsmod.rows(circuits, list(net.nodes.values()), places, codes, _place_of(net),
+                                     {c["num"] for c in s["call_audit"].get("circuits") or []}),
+            "places": [{"place": p, "name": n, "code": codes[p], "chosen": bool(chosen.get(p)),
+                        "ports": ports.get(p)} for p, n in places.items()]}
+
+
+def _audit_saved():
+    try:
+        with open(AUDIT_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+@app.route("/api/callaudit")
+def api_callaudit():
+    s = load_settings()
+    return jsonify({"config": s["call_audit"], "last": _audit_saved(), "circuits": _circuit_view(),
+                    "directory": len(_load_directory()),
+                    "routers": [{"id": d["id"], "name": d.get("name") or d["id"]}
+                                for d in s["devices"] if d.get("role") == "router"]})
+
+
+@app.route("/api/callaudit/config", methods=["POST"])
+def api_callaudit_config():
+    body = request.json or {}
+    systems, ids = [], set()
+    for x in body.get("systems") or []:
+        name = str(x.get("name") or "").strip()[:60]
+        if not name:
+            raise ValidationError("give every outside system a name")
+        host = str(x.get("host") or "").strip()
+        if not re.fullmatch(r"[\w.-]*", host):
+            raise ValidationError(f"{name}: the address should look like 10.1.2.1")
+        auditmod.parse_numbers(x.get("numbers"))
+        sid = re.sub(r"[^a-z0-9-]+", "-", str(x.get("id") or name).lower()).strip("-") or "system"
+        while sid in ids:
+            sid += "-2"
+        ids.add(sid)
+        systems.append({"id": sid, "name": name, "host": host,
+                        "numbers": str(x.get("numbers") or "").strip(),
+                        "directory": bool(x.get("directory"))})
+    s = load_settings()
+    old = s["call_audit"]
+    s["call_audit"] = {**old, "systems": systems}
+    places = _audit_places(s)
+    codes, seen = {}, {}
+    for p, code in (body.get("codes") or {}).items():
+        code = str(code or "").strip().upper()
+        if p not in places or not code:
+            continue
+        if not circuitsmod.CODE_RE.fullmatch(code):
+            raise ValidationError(f"{code}: a code is up to 12 letters, digits or dashes")
+        if code in seen:
+            raise ValidationError(f"{places[p]} and {places[seen[code]]} have the same code, {code}")
+        seen[code], codes[p] = p, code
+    retired = set(old.get("retired") or [])
+    circuits = circuitsmod.clean(body.get("circuits") or [], places, retired)
+    nums = {c["num"] for c in circuits}
+    retired = (retired | {c["num"] for c in old.get("circuits") or []}) - nums
+    s["call_audit"] = {"circuits": circuits, "codes": codes, "systems": systems,
+                       "retired": sorted(retired)}
+    save_settings(s)
+    return jsonify({"ok": True, "config": s["call_audit"], "circuits": _circuit_view()})
+
+
+@app.route("/api/circuits/labels", methods=["POST"])
+def api_circuits_labels():
+    """Descriptions that carry the circuit IDs. {preview} lists the commands
+    per router; without it, {device} gets them (running-config only)."""
+    body = request.json or {}
+    preview, dev = bool(body.get("preview")), body.get("router")
+    if not preview:
+        cfg = hub.device_conf(dev)
+        _audit_read(cfg)                 # never write from an old reading
+        if _audit_cache[dev]["how"] != "live":
+            raise RouterError(f"{cfg.get('name') or dev} didn't answer: {_audit_cache[dev]['error']}")
+    net, _, circuits = _audit_net(read=preview)
+    codes = circuitsmod.all_codes(_audit_places(), load_settings()["call_audit"].get("codes"))
+    out = []
+    for n in net.nodes.values():
+        items = [l for c in circuits for e in "az" if c[e]["place"] == f"dev:{n.id}"
+                 for l in circuitsmod.labels(n, c, e, codes, _place_of(net))]
+        out.append({"device": n.id, "name": n.name, "live": _audit_cache[n.id]["how"] == "live",
+                    "commands": circuitsmod.label_commands(items), "labels": len(items)})
+    if preview:
+        return jsonify({"routers": out})
+    cmds = next(r["commands"] for r in out if r["device"] == dev)
+    results, errors = hub.session(dev).apply_config(cmds) if cmds else ([], [])
+    _audit_read(hub.device_conf(dev))
+    return jsonify({"ok": not errors, "commands": cmds, "results": results, "errors": errors,
+                    "circuits": _circuit_view()})
+
+
+@app.route("/api/callaudit/run", methods=["POST"])
+def api_callaudit_run():
+    """Follow every call on paper. {refresh, number?, device?}: with a number,
+    only calls to and from it; with a device too, as if the number had just
+    been added there. Never changes a router."""
+    body = request.json or {}
+    number = str(body.get("number") or "").strip()
+    if number and not re.fullmatch(r"\d{1,15}", number):
+        return api_error("the number should be digits only", 400)
+    if not _audit_lock.acquire(blocking=False):
+        return api_error("an audit is already running", 409)
+    try:
+        net, read, _ = _audit_net(bool(body.get("refresh")))
+        if not net.nodes:
+            return api_error("no router could be read: " + "; ".join(
+                f"{r['name']}: {r['error']}" for r in read), 502)
+        added = None
+        if number:
+            owners = net.owners.get(number, [])
+            dev = body.get("add_to")
+            if dev and ("node", dev) not in owners:
+                if dev not in net.nodes:
+                    return api_error("that router couldn't be read", 400)
+                if owners:
+                    return api_error(f"{number} is already on {net.place_name(owners[0])}", 400)
+                node, cmds, jack = auditmod.add_number(net.nodes[dev], number)
+                net = auditmod._rebuild(net, {dev: node.raw})
+                added = {"device": dev, "name": node.name, "commands": cmds, "jack": jack}
+            elif not dev and not owners:
+                return api_error(f"{number} isn't on any router yet — pick the router "
+                                 "you want to add it to", 400)
+        rep = auditmod.report(net, number or None)
+        rep.update(routers=read, t=time.time(), number=number or None, added=added)
+        if not number:
+            tmp = AUDIT_PATH + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(rep, f)
+            os.replace(tmp, AUDIT_PATH)
+        return jsonify({**rep, "circuits": _circuit_view()})
+    finally:
+        _audit_lock.release()
+
+
+@app.route("/api/callaudit/trace", methods=["POST"])
+def api_callaudit_trace():
+    """One call, step by step. {from: number or "sys:<id>", to: number}"""
+    body = request.json or {}
+    frm, to = str(body.get("from") or "").strip(), str(body.get("to") or "").strip()
+    if not re.fullmatch(r"\d{1,20}", to):
+        return api_error("the number to dial should be digits only", 400)
+    net, _, _ = _audit_net()
+    if frm.startswith("sys:"):
+        entries = net.entries(frm[4:]) if frm[4:] in net.systems else []
+        if not entries:
+            return api_error("no T1 or network peer leads to that system", 400)
+        calls = [lambda live, e=e: net.call_from_system(frm[4:], e, to, live) for e in entries]
+    else:
+        hit = [(n.id, s) for n in net.nodes.values() for s in n.sources if s["number"] == frm]
+        if not hit:
+            return api_error(f"{frm or 'that number'} isn't a phone on any router the "
+                             "audit has read", 400)
+        calls = [lambda live: net.call(hit[0][0], hit[0][1], to, live)]
+    out = []
+    for run in calls:
+        r = net.judge(to, run(False))
+        now = net.judge(to, run(True)) if r["code"] == "ok" else r
+        if now["code"] != "ok":
+            out.append({"status": "down" if r["code"] == "ok" else "fail",
+                        "reason": now["reason"], "hops": now["hops"]})
+        else:
+            out.append({"status": "ok", "reason": r["reason"], "hops": now["hops"]})
+    return jsonify({"from": frm, "to": to, "paths": out})
 
 
 # ---------------- dial plan ----------------

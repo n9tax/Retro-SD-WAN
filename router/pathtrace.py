@@ -61,14 +61,8 @@ def parse_dialplan(text):
         matched, digits = m.group(1), int(m.group(2))
     no_match = "No match" in text or not peers
 
-    # winner: IOS picks the longest/most-specific match first — a variable-
-    # length T pattern always loses to a fixed-length one; then preference.
-    winner = None
-    if peers:
-        winner = min(peers, key=lambda p: (
-            (p["pattern"] or "").endswith("T"),
-            -len(p["pattern"] or ""),
-            p["preference"], p["tag"]))
+    # IOS lists them in the order it would try them
+    winner = peers[0] if peers else None
     return {"matched": matched, "digits": digits, "no_match": no_match,
             "peers": peers, "winner_tag": winner["tag"] if winner else None}
 

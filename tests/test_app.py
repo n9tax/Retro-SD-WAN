@@ -200,6 +200,51 @@ def test_switch_ports(c):
     print("switch ports OK")
 
 
+def test_call_audit(c):
+    """Read the voice gateway, link its T1 to a phone company, audit."""
+    d = ok(c.get("/api/callaudit"))
+    assert d["last"] is None and VG in [r["id"] for r in d["routers"]], d
+    r = c.post("/api/callaudit/config", json={"systems": [{"name": "Telco", "numbers": "20x"}]})
+    assert r.status_code >= 400 and "20x" in r.get_json()["error"], r.get_json()
+    conf = ok(c.post("/api/callaudit/config", json={
+        "systems": [{"name": "Telco", "numbers": "2000-2009, 411"}],
+        "codes": {f"dev:{VG}": "bell"},
+        "circuits": [{"type": "T1", "a": {"place": f"dev:{VG}", "port": "T1 0/3/0:23"},
+                      "z": {"place": "sys:telco"}}]}))["config"]
+    assert conf["circuits"][0]["num"] == 101 and conf["circuits"][0]["a"]["port"] == "0/3/0", conf
+    before = show(c, "show running-config")["output"]
+    rep = ok(c.post("/api/callaudit/run", json={"refresh": True}))
+    how = {r["id"]: r["how"] for r in rep["routers"]}
+    assert how[VG] == "live" and how["barn-rt"] == "none", how      # BARN-RT is off
+    names = {p["name"]: p["numbers"] for p in rep["places"]}
+    assert names["Telco"] == 11, names
+    vg = next(p for p in rep["places"] if p["id"] == VG)
+    assert "3200-3201" in vg["list"] and "3230-3231" in vg["list"], vg
+    assert rep["t"] and ok(c.get("/api/callaudit"))["last"]["summary"] == rep["summary"]
+    # one call, step by step, and a number that doesn't exist yet
+    t = ok(c.post("/api/callaudit/trace", json={"from": "3201", "to": "3200"}))["paths"]
+    assert t[0]["status"] == "ok" and "rings 3200" in t[0]["reason"], t
+    assert c.post("/api/callaudit/trace", json={"from": "9", "to": "3200"}).status_code == 400
+    assert c.post("/api/callaudit/run", json={"number": "3277"}).status_code == 400
+    one = ok(c.post("/api/callaudit/run", json={"number": "3277", "add_to": VG}))
+    assert one["added"]["commands"][1] == " destination-pattern 3277", one["added"]
+    assert ok(c.get("/api/callaudit"))["last"]["number"] is None      # not saved over the full one
+    assert show(c, "show running-config")["output"] == before, "the audit changed the router"
+    # the circuit's ID, and putting it on the router
+    row = ok(c.get("/api/callaudit"))["circuits"]["rows"][0]
+    assert row["id"] == "101/T1/BELL/TELCO" and row["labels"] == {"ok": 0, "all": row["labels"]["all"]}, row
+    assert [r["id"] for r in row["rides"]] == ["101/HDLC/BELL/TELCO", "101/PRI/BELL/TELCO"], row
+    plan = ok(c.post("/api/circuits/labels", json={"preview": True}))["routers"]
+    cmds = next(r for r in plan if r["device"] == VG)["commands"]
+    assert "controller T1 0/3/0" in cmds and " description 101/T1/BELL/TELCO" in cmds, cmds
+    assert show(c, "show running-config")["output"] == before, "a preview changed the router"
+    done = ok(c.post("/api/circuits/labels", json={"router": VG}))
+    row = done["circuits"]["rows"][0]
+    assert done["ok"] and row["labels"]["ok"] == row["labels"]["all"] > 1, (done["errors"], row)
+    assert "101/PRI/BELL/TELCO" in show(c, "show running-config")["output"]
+    print("call audit OK")
+
+
 def test_app_host(c):
     """The address baked into phone files is the configured one."""
     s = A.load_settings()
@@ -219,6 +264,7 @@ try:
     test_secrets(client)
     test_map(client)
     test_switch_ports(client)
+    test_call_audit(client)
     test_app_host(client)
     test_sign_in()
     print("ALL PASS")

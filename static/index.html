@@ -38,6 +38,7 @@
   <button data-tab="ospf" data-roles="router">Routing</button>
   <button data-tab="dns" data-roles="router">DNS</button>
   <button data-tab="routing" data-roles="router">Call Routing</button>
+  <button data-tab="callaudit" data-roles="router">Call Audit</button>
   <button data-tab="phones" data-roles="router">Phones</button>
   <button data-tab="ports" data-roles="router">Voice Ports</button>
   <button data-tab="ivr" data-roles="router">IVR / Audio</button>
@@ -775,6 +776,77 @@
     </div>
   </section>
 
+  <section id="tab-callaudit" class="tab">
+    <div class="panel">
+      <h2>Can everything call everything?</h2>
+      <p class="hint">Reads every router, then follows a call from every phone to every number,
+        dial peer by dial peer and across the T1s, to see which phone would ring. No calls are
+        placed and nothing on a router changes.</p>
+      <div class="btn-row">
+        <button id="ca-run" class="accent">Read the routers and check</button>
+        <button id="ca-again" title="uses the configurations already read">Check again without reading</button>
+        <span id="ca-when" class="hint" style="margin:0"></span>
+      </div>
+      <div class="form-row" style="margin-top:10px">
+        <label>One number <input id="ca-num" placeholder="3222" style="width:7em"></label>
+        <label>on <select id="ca-dev"></select></label>
+        <button id="ca-one">Check this number</button>
+        <span class="hint" style="margin:0">Pick a router to try a new number before you add it.</span>
+      </div>
+      <div id="ca-routers"></div>
+    </div>
+    <div class="panel" id="ca-results" hidden>
+      <h2 id="ca-title">Result</h2>
+      <p id="ca-summary"></p>
+      <div class="table-scroll"><table id="ca-matrix"></table></div>
+      <div id="ca-issues"></div>
+    </div>
+    <div class="panel" id="ca-fix" hidden>
+      <h2>Suggested dial peers</h2>
+      <p class="hint" id="ca-fix-note"></p>
+      <div id="ca-fix-out"></div>
+    </div>
+    <div class="panel">
+      <h2>Follow one call</h2>
+      <div class="form-row">
+        <label>From <input id="ca-from" list="ca-from-list" placeholder="3200" style="width:12em"></label>
+        <datalist id="ca-from-list"></datalist>
+        <label>dials <input id="ca-to" placeholder="1005" style="width:9em"></label>
+        <button id="ca-trace" class="accent">Follow</button>
+      </div>
+      <div id="ca-trace-out"></div>
+    </div>
+    <div class="panel">
+      <h2>Circuits</h2>
+      <p class="hint">Every line between two places gets a number that is never reused. The rest of
+        the ID comes from the codes below, so you can rename an end at any time. The audit uses the
+        T1 circuits to know what each port is plugged into.</p>
+      <div class="table-scroll"><table id="ck-table"><thead><tr><th>Circuit ID</th><th>Type</th>
+        <th>One end</th><th>Other end</th><th>Now</th><th>Labels</th><th>Note</th><th></th></tr></thead>
+        <tbody></tbody></table></div>
+      <div id="ck-loose"></div>
+      <div class="btn-row">
+        <button id="ck-add">+ Add a circuit</button>
+        <button class="accent ck-save">Save</button>
+        <button id="ck-labels" title="descriptions with the circuit IDs, for T1s, interfaces and trunk dial peers">Put the IDs on the routers&hellip;</button>
+      </div>
+      <div id="ck-labels-out"></div>
+      <h3>Names for the ends</h3>
+      <p class="hint">Up to 12 letters, digits or dashes. Go by role or place, not model, so a name
+        survives a hardware swap.</p>
+      <div id="ck-codes" class="form-row"></div>
+      <h3>Phone systems this app doesn't manage</h3>
+      <p class="hint">For example the show phone company or the UDM. List the numbers your phones
+        should be able to reach there, like 2000-2199, 411.</p>
+      <div class="table-scroll"><table id="ca-systems"><thead><tr><th>Name</th><th>Address (if reached over SIP)</th>
+        <th>Numbers</th><th>Show directory</th><th></th></tr></thead><tbody></tbody></table></div>
+      <div class="btn-row">
+        <button id="ca-sys-add">+ Add a system</button>
+        <button class="accent ck-save">Save</button>
+      </div>
+    </div>
+  </section>
+
   <section id="tab-phones" class="tab">
     <div class="panel">
       <h2>SIP Registrar (CME)
@@ -1420,6 +1492,7 @@
 <script src="map.js"></script>
 <script src="traffic.js"></script>
 <script src="backups.js"></script>
+<script src="callaudit.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

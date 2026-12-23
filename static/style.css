@@ -646,3 +646,22 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
 :root[data-theme="light"] :is(.ext.unregistered, .ext.down) { opacity: .6; }
 [data-theme="borland"] .slot-grid { gap: 2px; }
 [data-theme="borland"] .ext-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+
+/* ---------- call audit ---------- */
+.ca-ok { color: var(--green); }
+.ca-warn, .ca-down { color: var(--accent); }
+.ca-fail { color: var(--red); }
+#ca-matrix { width: auto; margin: 10px 0 16px; }
+#ca-matrix th, #ca-matrix td { padding: 6px 16px 6px 8px; }
+#ca-matrix th { text-transform: none; letter-spacing: 0; vertical-align: bottom; }
+td.ca-cell { font-weight: 600; }
+.ca-issue { border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; padding: 8px 12px; }
+.ca-issue summary { cursor: pointer; }
+.ca-issue .trace-num { margin: 8px 0 2px; }
+.ca-tag { font-size: calc(12px * var(--fs, 1)); font-weight: 600; border: 1px solid currentColor;
+  border-radius: 10px; padding: 1px 8px; margin-right: 6px; }
+.ca-nums { color: var(--dim); font-family: var(--mono); font-size: calc(12px * var(--fs, 1));
+  margin: 4px 0 0 16px; }
+.ca-warnline { color: var(--accent); margin: 8px 0; }
+.ck-ride { margin: 3px 0 0 10px; font-size: calc(12px * var(--fs, 1)); }
+#ck-table td { vertical-align: top; white-space: nowrap; }
