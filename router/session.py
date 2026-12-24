@@ -43,6 +43,12 @@ BENIGN_RE = re.compile(
     r"|Generating \d+ bit RSA keys)")
 
 
+# After a failed connection, how long until a page may cause another attempt.
+# An open page asks every few seconds; without this it keeps knocking on a
+# router that is trying to recover. Buttons (retry_now) don't wait.
+RETRY_AFTER = 15
+
+
 class RouterError(Exception):
     pass
 
@@ -60,6 +66,8 @@ class RouterSession:
         # prompt. The Console tab can leave the shared session in config mode
         # ("conf t"), and the app's own show commands must still work there.
         self.mode = ""
+        self._synced = False        # got to a prompt on this transport
+        self._retry_at = 0
 
     # ---------- connection ----------
 
@@ -96,22 +104,61 @@ class RouterSession:
                     self.transport = SerialTransport(
                         s.get("port", "/dev/ttyS0"), int(s.get("baud", 9600)))
                 self._sync()
+                self._synced = True
             except Exception as e:
                 self.disconnect()
                 self.last_error = str(e)
+                self._retry_at = time.time() + RETRY_AFTER
                 raise RouterError(f"connect failed: {e}") from e
             self.last_error = None
             return self.describe()
 
     def disconnect(self):
         with self.lock:
-            if self.transport:
-                self.transport.close()
-                self.transport = None
+            t, synced = self.transport, self._synced
+            if t:
+                if synced and t.name != "serial":
+                    self._log_out()
+                self.transport, self._synced = None, False
+                t.close()
+
+    def _log_out(self, wait=1.5):
+        """Let the router end the session. A connection that is just dropped
+        can leave it retrying a dead peer; the likely reason a 2911 on 15.0
+        took no new SSH logins for 20 minutes after an app restart."""
+        try:
+            if self.mode:
+                self._leave_config()
+            self._write(b"\x15logout\r")
+            end = time.time() + wait
+            while time.time() < end:
+                self.transport.read_available()       # raises once it hung up
+                time.sleep(0.02)
+        except (RouterError, ConnectionError, OSError):
+            pass
+
+    def hang_up(self, wait=10):
+        """disconnect() for when the app is stopping: gives a running command
+        `wait` seconds to finish, then drops the line regardless."""
+        if self.lock.acquire(timeout=wait):
+            try:
+                self.disconnect()
+            finally:
+                self.lock.release()
+        elif self.transport:
+            self.transport.close()
+
+    def retry_now(self):
+        """Someone pressed a button: the next command may connect at once."""
+        self._retry_at = 0
 
     def ensure_connected(self):
         with self.lock:
             if not self.transport:
+                left = self._retry_at - time.time()
+                if self.last_error and left > 0:
+                    raise RouterError(f"connect failed: {self.last_error} "
+                                      f"(next try in {left:.0f} s)")
                 self.connect()
 
     # ---------- low level I/O ----------

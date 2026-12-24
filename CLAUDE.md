@@ -218,6 +218,13 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   silently drops SYNs while port 23 still RSTs — that asymmetry is the
   tell). app.py now hangs up every session via atexit + SIGTERM/SIGINT
   handlers (hub.close_all()).
+- Sessions end with `logout` (RouterSession._log_out), and the units use
+  `KillMode=mixed` so systemd doesn't kill ssh before the app has said it.
+  After a failed connect, pages wait RETRY_AFTER (15 s); buttons call
+  `retry_now()`.
+- The 2911 takes SSH on vty 0-4 only. Port 22 silent + 23 answering: check
+  `show tcp brief` and the `Uses` column of `show line vty 0 4` before
+  blaming full lines. Probing port 22 uses a line for 2 minutes each.
 - NEVER install a SIGHUP handler unconditionally: nohup sets SIGHUP to
   SIG_IGN, and overriding it makes the app die when its launching shell
   exits. Skip any signal already set to SIG_IGN.

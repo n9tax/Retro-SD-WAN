@@ -137,6 +137,9 @@ WorkingDirectory=$here
 ExecStart=$here/python/bin/python3 app.py
 Restart=on-failure
 RestartSec=5
+# only the app gets the stop signal; it logs out of the routers itself
+KillMode=mixed
+TimeoutStopSec=30
 # the app only writes inside its own folder (config.json, data/, media/)
 ProtectSystem=full
 PrivateTmp=yes$extra

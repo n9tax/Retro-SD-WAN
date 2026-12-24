@@ -282,7 +282,7 @@ tests/               run against a fake Cisco network, no hardware needed
 
 ```sh
 .venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag,
-                                         # test_callaudit
+                                         # test_callaudit, test_hangup
 node tests/test_layout.js
 ```
 

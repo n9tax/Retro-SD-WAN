@@ -196,6 +196,7 @@ class DeviceHub:
         self.sessions = {}
         self.state = {}
         self.lock = threading.Lock()
+        self.closing = False
 
     def device_conf(self, dev_id):
         for d in load_settings()["devices"]:
@@ -214,6 +215,8 @@ class DeviceHub:
 
     def session(self, dev_id) -> RouterSession:
         with self.lock:
+            if self.closing:
+                raise RouterError("the app is shutting down")
             if dev_id not in self.sessions:
                 self.device_conf(dev_id)  # validate id
                 conf = self.device_conf(dev_id)
@@ -243,7 +246,7 @@ class DeviceHub:
             self.state.pop(dev_id, None)
 
     def close_all(self):
-        """Hang up every device session.
+        """The app is stopping: log out of every device, all at once.
 
         This matters more than it looks: the ssh client runs in its own
         session (start_new_session), so killing the app does NOT kill it —
@@ -252,13 +255,25 @@ class DeviceHub:
         road case became unmanageable (vtys idle for five days).
         """
         with self.lock:
+            self.closing = True
             sessions = list(self.sessions.values())
             self.sessions.clear()
-        for s in sessions:
+
+        def bye(s):
             try:
-                s.disconnect()
+                getattr(s, "hang_up", s.disconnect)()
             except Exception:
                 pass
+        threads = [threading.Thread(target=bye, args=(s,), daemon=True) for s in sessions]
+        try:
+            for t in threads:
+                t.start()
+        except RuntimeError:             # too late for threads (interpreter exit)
+            for s in sessions:
+                bye(s)
+            return
+        for t in threads:
+            t.join(15)
 
 
 hub = DeviceHub()
@@ -533,6 +548,8 @@ def api_connect():
 @app.route("/api/refresh", methods=["POST"])
 def api_refresh():
     dev = req_device()
+    if hasattr(hub.session(dev), "retry_now"):
+        hub.session(dev).retry_now()
     st = refresh_state(dev)
     return jsonify({"ok": True, "hostname": st["parsed"]["hostname"],
                     "last_refresh": st["last_refresh"]})
@@ -2022,6 +2039,7 @@ def _audit_read(cfg):
     audited from its last backup, and the report says so."""
     dev = cfg["id"]
     try:
+        hub.session(dev).retry_now()
         raw = refresh_state(dev)["raw_config"]
         if not backupmod.looks_complete(raw):
             raise RouterError("the configuration came through incomplete")
@@ -3495,6 +3513,7 @@ _backup_lock = threading.Lock()
 def _backup_device(dev_id, keep):
     t = time.time()
     try:
+        hub.session(dev_id).retry_now()
         raw = refresh_state(dev_id)["raw_config"]      # also refreshes the cached copy
         if not backupmod.looks_complete(raw):
             raise RouterError("the running-config came back incomplete (no 'end' line)")
