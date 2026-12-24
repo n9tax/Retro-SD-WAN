@@ -53,8 +53,11 @@ and shared sqlite over a synced folder risks corruption).
   style.css: three themes (`data-theme` dark/light/borland).
 - Unlike Pseudo, device logins ARE stored (billing polls unattended). They
   go to the browser as dots (`_SECRET_MASK`); saving dots keeps the stored value.
-- Sign-in is one shared `ui_password`, cookie `retro_sdwan` signed with
-  `data/secret_key`. `/api/prov/`, `/api/media/`, `/api/xml/` stay open.
+- Sign-in: accounts in `data/users.json` (router/users.py, scrypt hashes; no
+  file = no sign-in, damaged file = nobody gets in). Cookie `retro_sdwan`,
+  signed with `data/secret_key`, carries name + a mark of the hash. Page is
+  static/account.js behind the avatar button. `must_change` users can only
+  reach `_CHANGE_PATHS`. `/api/prov/`, `/api/media/`, `/api/xml/` stay open.
 - `app_host` in config.json = address baked into phone files; blank = the
   address the browser used.
 - Map is stored in `data/netmap.json`; only Discover asks devices.

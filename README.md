@@ -58,7 +58,7 @@ show-floor jobs:
 - **Security** — per-device audit cards plus one-click fixes: enable secret / vty /
   console / local-user passwords, SSHv2 enablement (key generation, vty transport),
   management ACL on the vtys, password-encryption, http-server off, MOTD banner.
-  The app itself can serve HTTPS (self-signed) and ask for a password (see
+  The app itself can serve HTTPS (self-signed) and has user accounts (see
   *Signing in*).
 - **Voice ports** — see every FXS/FXO/PRI port and which dial peers point at it.
 - **Simulated billing** — pull `show call history voice` over serial or a TCP/IP
@@ -81,7 +81,7 @@ show-floor jobs:
 ```
 
 Then open http://localhost:8080 (binds 0.0.0.0 so any machine on the show LAN
-can reach it — set a password on the Security tab, or keep it on a trusted
+can reach it — add yourself as a user (the **?** top right), or keep it on a trusted
 network). First run creates `.venv/` and installs the requirements. Settings
 live in `config.json` (copy `config.example.json` and edit); collected call
 records live in `data/cdr.sqlite`. To keep both somewhere else, set
@@ -89,13 +89,26 @@ records live in `data/cdr.sqlite`. To keep both somewhere else, set
 
 ### Signing in
 
-Off until you set a password: **Security → This web app**. After that every page and
-API call needs it, repeated wrong guesses are slowed down, and changing it signs every
-other browser out. Three paths stay open because a phone or router has nowhere to type
-a password: `/api/prov/` (phone config files), `/api/media/` and `/api/xml/`. Phone
-config files can contain SIP passwords, so keep the app on a network you trust.
+Off until there is a user: click the **?** top right and add yourself. From then on every
+page and API call needs a user name and password, and your initials take the place of the
+**?**. Click them to change your password, log out or, as an admin, add users, reset their
+passwords and remove them. A new or reset user gets a temporary password and has to choose
+their own at the first sign-in. Everyone signed in can use every tab.
 
-Forgot it? Set `"ui_password": ""` in `config.json` and restart.
+Repeated wrong guesses are slowed down, and changing a password signs that user's other
+browsers out. Three paths stay open because a phone or router has nowhere to type a
+password: `/api/prov/` (phone config files), `/api/media/` and `/api/xml/`. Phone config
+files can contain SIP passwords, so keep the app on a network you trust.
+
+Locked out? On the machine the app runs on (no restart needed):
+
+```sh
+cd /opt/retro-sdwan && sudo python/bin/python3 -m router.users reset NAME    # installed service
+.venv/bin/python -m router.users reset NAME                                  # git checkout
+```
+
+Upgrading from the version with one shared password: it becomes the user `admin` with that
+same password.
 
 Stored device passwords are never sent to the browser; they show as dots.
 
@@ -138,7 +151,7 @@ same steps to update: `config.json`, `data/` and your own `media/` files stay.
 Moving an existing setup: copy `config.json`, `data/directory.json` and `media/*.au` to
 `/opt/retro-sdwan`, run `install.sh --service` again (it fixes the ownership), then:
 
-1. **Security → Address phones and routers reach this app on**: the new address.
+1. **Your initials, top right → Address phones and routers reach this app on**: the new address.
 2. **Phones → Push provisioning files** and re-apply the XML service URLs. The old
    address is baked into every phone's files.
 3. Allow the new address in any management ACL and SNMP access list on the devices.
@@ -190,7 +203,7 @@ Show-day checklist:
 3. Push provisioning files (Phones tab) if router flash was swapped/erased.
 4. Audio prompts (`media/*.au`) are not in the git repo — copy your `media/`
    folder onto the Pi alongside the code, then push files from the IVR tab.
-5. Set a password (Security tab) — the whole show LAN can reach this app.
+5. Switch sign-in on (the **?** top right) — the whole show LAN can reach this app.
 6. `write memory` on the devices once everything checks out (💾 button).
 
 ## Devices & transports

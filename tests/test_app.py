@@ -110,7 +110,6 @@ def test_secrets(c):
     stored = json.load(open(A.CONFIG_PATH))
     for d in stored["devices"]:
         d.update(login_username="admin", login_password="router-secret", snmp_community="read-secret")
-    stored["ui_password"] = ""
     A.save_settings(stored)
     s = ok(c.get("/api/settings"))
     text = json.dumps(s)
@@ -138,43 +137,101 @@ def test_secrets(c):
 
 
 def test_sign_in():
-    c = A.app.test_client()
-    assert ok(c.get("/api/devices"))["sign_in"] is False
-    s = A.load_settings()
-    s["ui_password"] = "open sesame"
-    A.save_settings(s)
-    r = c.get("/api/devices")
+    new = A.app.test_client
+    login = lambda c, u, p: c.post("/api/login", json={"user": u, "password": p})   # noqa: E731
+    inside = lambda c: c.get("/api/devices").status_code == 200                     # noqa: E731
+    c = new()
+    assert ok(c.get("/api/devices"))["user"] is None                # no accounts: open
+    # the first account needs a password, is an admin, and closes the door
+    assert c.post("/api/users", json={"name": "joe"}).status_code == 400
+    assert c.post("/api/users", json={"name": "joe", "password": "short"}).status_code == 400
+    assert c.post("/api/users", json={"name": "../x", "password": "long enough"}).status_code == 400
+    ok(c.post("/api/users", json={"name": "Joe", "password": "open sesame"}))
+    assert ok(c.get("/api/devices"))["user"] == {"name": "joe", "admin": True}
+    out = new()
+    r = out.get("/api/devices")
     assert r.status_code == 401 and r.get_json()["login"], r.data
-    r = c.get("/")
+    r = out.get("/")
     assert r.status_code == 302 and r.headers["Location"].startswith("/login.html?next="), r.headers
+    assert out.post("/api/users", json={"name": "me", "password": "let me in please"}).status_code == 401
     for path in ("/login.html", "/style.css", "/theme.js"):
-        assert c.get(path).status_code == 200, path
+        assert out.get(path).status_code == 200, path
     # a phone has nowhere to type a password
-    assert c.get("/api/xml/menu.xml").status_code == 200
-    assert c.get("/api/prov/spadir.xml").status_code == 200
+    assert out.get("/api/xml/menu.xml").status_code == 200
+    assert out.get("/api/prov/spadir.xml").status_code == 200
     # ... but those paths don't reach anything else
     for path in ("/api/media/../../config.json", "/api/media/%2e%2e/config.json",
-                 "/api/prov/../settings", "/api/prov/..%2f..%2fconfig.json"):
-        r = c.get(path)
-        assert r.status_code != 200 or b"devices" not in r.data, (path, r.status_code)
-    assert c.post("/api/login", json={"password": "wrong"}).status_code == 401
-    ok(c.post("/api/login", json={"password": "open sesame"}))
-    ok(c.get("/api/devices"))
-    # another browser isn't in; changing the password signs this one out
-    assert A.app.test_client().get("/api/devices").status_code == 401
-    s["ui_password"] = "something else"
-    A.save_settings(s)
-    assert c.get("/api/devices").status_code == 401
-    ok(c.post("/api/login", json={"password": "something else"}))
+                 "/api/prov/../settings", "/api/prov/..%2f..%2fconfig.json",
+                 "/api/media/../../data/users.json", "/api/media/..%2f..%2fdata%2fusers.json"):
+        r = out.get(path)
+        assert r.status_code != 200 or not (b"devices" in r.data or b"scrypt" in r.data), (path, r.status_code)
+    # nothing readable is stored, and nothing about hashes goes to the browser
+    text = open(A._users.path).read()
+    assert "open sesame" not in text and oct(os.stat(A._users.path).st_mode & 0o777) == "0o600"
+    assert "hash" not in c.get("/api/account").get_data(as_text=True)
+
+    # a second user gets a temporary password that only lets them choose their own
+    temp = ok(c.post("/api/users", json={"name": "sam"}))["password"]
+    sam = new()
+    assert login(sam, "sam", "wrong").status_code == 401 and login(sam, "nobody", temp).status_code == 401
+    assert ok(login(sam, " Sam ", temp))["must_change"]
+    assert not inside(sam) and sam.get("/").status_code == 302
+    assert sam.post("/api/settings", json={"app_host": "x"}).status_code == 401
+    pw = lambda b, cur, n: b.post("/api/account/password", json={"current": cur, "new": n})  # noqa: E731
+    assert pw(sam, temp, temp).status_code == 400 and pw(sam, "wrong", "sam's own one").status_code == 400
+    assert pw(sam, temp, "short").status_code == 400 and not inside(sam)
+    ok(pw(sam, temp, "sam's own one"))
+    assert inside(sam) and login(new(), "sam", temp).status_code == 401
+    # not an admin: own password yes, other people no
+    assert ok(sam.get("/api/account"))["users"] is None
+    for r in (sam.post("/api/users", json={"name": "x"}), sam.post("/api/users/joe", json={"reset": True}),
+              sam.post("/api/users/sam", json={"admin": True}), sam.delete("/api/users/joe")):
+        assert r.status_code == 403, r.data
+    # changing a password signs that user's other browsers out, nobody else's
+    A._login_limiter.clear("ip:127.0.0.1")
+    sam2 = new()
+    assert not ok(login(sam2, "sam", "sam's own one"))["must_change"]
+    ok(pw(sam2, "sam's own one", "sam's next one"))
+    assert inside(sam2) and not inside(sam) and inside(c)
+    # so does a reset; the temporary password comes back once
+    temp = ok(c.post("/api/users/sam", json={"reset": True}))["password"]
+    assert not inside(sam2) and ok(login(sam, "sam", temp))["must_change"]
+    # the last admin can't be lost
+    assert c.delete("/api/users/joe").status_code == 400
+    assert c.post("/api/users/joe", json={"admin": False}).status_code == 400
+    ok(c.post("/api/users/sam", json={"admin": True}))
+    ok(c.post("/api/users/sam", json={"admin": False}))
+    ok(c.delete("/api/users/sam"))
+    assert not inside(sam) and login(new(), "sam", temp).status_code == 401
     ok(c.post("/api/logout"))
-    assert c.get("/api/devices").status_code == 401
+    assert not inside(c)
     # guessing gets slowed down, even with the right one at the end
     for _ in range(5):
-        c.post("/api/login", json={"password": "guess"})
-    r = c.post("/api/login", json={"password": "something else"})
-    assert r.status_code == 429, r.status_code
-    s["ui_password"] = ""
+        login(c, "joe", "guess")
+    assert login(c, "joe", "open sesame").status_code == 429
+    A._login_limiter.clear("ip:127.0.0.1")
+    # the command for when you're locked out; the running app notices
+    r = subprocess.run([sys.executable, "-m", "router.users", "reset", "joe"], text=True,
+                       capture_output=True, cwd=os.path.join(sandbox.HERE, ".."))
+    assert r.returncode == 0, r.stderr
+    assert ok(login(c, "joe", r.stdout.split()[-1]))["must_change"]
+    # a damaged file locks everybody out, it doesn't let everybody in
+    open(A._users.path, "w").write("{")
+    A.app.testing, was = False, A.app.testing
+    assert new().get("/api/devices").status_code == 500
+    A.app.testing = was
+    os.remove(A._users.path)
+    # the shared password of an older version becomes the user "admin"
+    s = A.load_settings()
+    s["ui_password"] = "older"
     A.save_settings(s)
+    A._adopt_shared_password()
+    assert "ui_password" not in json.load(open(A.CONFIG_PATH))
+    assert not ok(login(c, "admin", "older"))["must_change"] and inside(c)
+    ok(c.post("/api/account/webapp", json={"https": False, "app_host": " 10.0.0.9 "}))
+    assert ok(c.get("/api/account"))["app_host"] == "10.0.0.9"
+    ok(c.post("/api/account/webapp", json={"https": False, "app_host": ""}))
+    os.remove(A._users.path)
     print("sign-in OK")
 
 

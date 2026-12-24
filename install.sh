@@ -161,5 +161,5 @@ else
   journalctl -u retro-sdwan -n 25 --no-pager >&2 || true
   exit 1
 fi
-[ "$(conf 'print("on" if c.get("ui_password") else "off")')" = on ] ||
-  warn "no sign-in password: anyone who can reach this page can use it (Security tab)"
+[ -f data/users.json ] ||
+  warn "sign-in is off: anyone who can reach this page can use it (click the ? top right)"

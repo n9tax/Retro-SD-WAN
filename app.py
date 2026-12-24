@@ -23,7 +23,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
-from flask import (Flask, jsonify, request, send_file, send_from_directory,
+from flask import (Flask, g, jsonify, request, send_file, send_from_directory,
                    Response, redirect, session)
 
 from router.session import RouterSession, RouterError
@@ -56,6 +56,7 @@ from router import dns as dnsmod
 from router import monitor as monitormod
 from router import trunkview as trunkmod
 from router import totalcontrol as tcmod
+from router import users as usersmod
 from router import confdiff as confdiffmod
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -89,8 +90,7 @@ DEFAULT_SETTINGS = {
     "cdr_autopoll": {"enabled": False, "interval_sec": 60},
     "listen": {"host": "0.0.0.0", "port": 8080},
     "https": {"enabled": False},
-    # sign-in to this app: on whenever a password is set
-    "ui_password": "",
+    # how long a sign-in lasts; the accounts are in data/users.json
     "auth": {"session_hours": 168},
     # The address phones and routers fetch files from. Empty = whatever
     # address the browser used, which is wrong when that's a name the
@@ -356,9 +356,28 @@ def _val_err(e):
 
 
 # ---------------- sign-in to this app ----------------
-# One shared password (ui_password); no password = no sign-in. After
-# /login.html the browser holds a signed cookie. The cookie carries a
-# fingerprint of the password, so changing it signs everyone else out.
+# Accounts live in data/users.json (router/users.py); no accounts = no
+# sign-in. After /login.html the browser holds a signed cookie with the user
+# name and a fingerprint of the stored hash, so changing a password signs
+# that user's other browsers out, and removing a user signs them out.
+# Everyone signed in can use every tab; "admin" only means managing users.
+
+_users = usersmod.Users(os.path.join(DATA_DIR, "users.json"))
+
+
+def _adopt_shared_password():
+    """Older versions kept one password for everybody in config.json."""
+    s = load_settings()
+    if "ui_password" not in s:
+        return
+    old = s.pop("ui_password")
+    if old:
+        _users.adopt(old)
+    save_settings(s)
+
+
+_adopt_shared_password()
+
 
 def _secret_key():
     path = os.path.join(DATA_DIR, "secret_key")
@@ -394,61 +413,165 @@ _PUBLIC_PATHS = {"/login.html", "/api/login", "/style.css", "/theme.js",
 _PHONE_PATHS = ("/api/prov/", "/api/media/", "/api/xml/")
 
 
-def _password_mark(pw):
-    return hmac.new(app.secret_key, pw.encode(), hashlib.sha256).hexdigest()
+# all a user with a temporary password may do
+_CHANGE_PATHS = {"/api/account/password", "/api/logout"}
 
 
-def _signed_in(s):
-    pw = s.get("ui_password")
-    return bool(session.get("exp", 0) > time.time() and hmac.compare_digest(
-        str(session.get("mark", "")), _password_mark(pw)))
+def _mark(user):
+    return hmac.new(app.secret_key, f"{user['name']}\n{user['hash']}".encode(),
+                    hashlib.sha256).hexdigest()
 
 
-def _start_session(s):
-    secs = max(1, float(s["auth"].get("session_hours", 168))) * 3600
+def _current_user():
+    if session.get("exp", 0) <= time.time():
+        return None
+    user = _users.get(session.get("user"))
+    if user and hmac.compare_digest(str(session.get("mark", "")), _mark(user)):
+        return user
+    return None
+
+
+def _start_session(name):
+    secs = max(1, float(load_settings()["auth"].get("session_hours", 168))) * 3600
     app.permanent_session_lifetime = secs
+    user = _users.get(name)
     session.clear()
     session.permanent = True
-    session["mark"] = _password_mark(s["ui_password"])
+    session["user"] = user["name"]
+    session["mark"] = _mark(user)
     session["exp"] = time.time() + secs
 
 
 @app.before_request
 def _ui_auth():
+    g.user = None
     if request.path in _PUBLIC_PATHS or request.path.startswith(_PHONE_PATHS):
         return None
-    s = load_settings()
-    if not s.get("ui_password") or _signed_in(s):
+    if not _users.any():
+        return None
+    g.user = _current_user()
+    if g.user and (not g.user.get("must_change") or request.path in _CHANGE_PATHS):
         return None
     if request.path.startswith("/api/"):
-        return jsonify({"error": "sign in first", "login": True}), 401
+        return jsonify({"error": "choose a new password first" if g.user else "sign in first",
+                        "login": True}), 401
     return redirect("/login.html?next=" + quote(request.full_path.rstrip("?")))
+
+
+def _limited(key):
+    wait = _login_limiter.blocked(key)
+    return wait and api_error(f"too many wrong passwords — try again in {wait} s", 429)
 
 
 @app.route("/api/login", methods=["POST"])
 def api_login():
-    s = load_settings()
-    if not s.get("ui_password"):
+    if not _users.any():
         return jsonify({"ok": True})
     key = "ip:" + (request.remote_addr or "?")
-    wait = _login_limiter.blocked(key)
-    if wait:
-        return api_error(f"too many wrong passwords — try again in {wait} s", 429)
-    given = str((request.get_json(silent=True) or {}).get("password") or "")
-    ok = hmac.compare_digest(given.encode(), s["ui_password"].encode())
-    print(f"[login] from {request.remote_addr}: {'OK' if ok else 'DENIED'}", flush=True)
-    if not ok:
+    if stop := _limited(key):
+        return stop
+    body = request.get_json(silent=True) or {}
+    user = _users.check(body.get("user"), body.get("password"))
+    # the name only when it's a real one: people type passwords into that box
+    known = _users.get(body.get("user"))
+    print(f"[login] {known['name'] if known else 'unknown user'} from {request.remote_addr}: "
+          f"{'OK' if user else 'DENIED'}", flush=True)
+    if not user:
         _login_limiter.fail(key)
-        return api_error("wrong password", 401)
+        return api_error("wrong user name or password", 401)
     _login_limiter.clear(key)
-    _start_session(s)
-    return jsonify({"ok": True})
+    _users.signed_in(user["name"])
+    _start_session(user["name"])
+    return jsonify({"ok": True, "must_change": bool(user.get("must_change"))})
 
 
 @app.route("/api/logout", methods=["POST"])
 def api_logout():
     session.clear()
     return jsonify({"ok": True})
+
+
+# ---------------- accounts (the page behind the initials, top right) ----------------
+
+def _public_user(u):
+    return u and {"name": u["name"], "admin": bool(u.get("admin"))}
+
+
+def _need_admin():
+    if not (g.user and g.user.get("admin")):
+        return api_error("only an admin can manage users", 403)
+
+
+@app.route("/api/account")
+def api_account():
+    s = load_settings()
+    return jsonify({"user": _public_user(g.user),
+                    "users": _users.list() if g.user and g.user.get("admin") else None,
+                    "https": bool(s.get("https", {}).get("enabled")),
+                    "app_host": s.get("app_host", "")})
+
+
+@app.route("/api/account/password", methods=["POST"])
+def api_account_password():
+    """Your own password; the current one has to be typed as well."""
+    if not g.user:
+        return api_error("sign-in is off: add a user first", 400)
+    key = "ip:" + (request.remote_addr or "?")
+    if stop := _limited(key):
+        return stop
+    body = request.json or {}
+    if not _users.check(g.user["name"], body.get("current")):
+        _login_limiter.fail(key)
+        return api_error("the current password is wrong", 400)
+    if not body.get("new"):
+        return api_error("type a new password", 400)
+    if body["new"] == body.get("current"):
+        return api_error("that's the password you have now", 400)
+    _users.set_password(g.user["name"], body["new"])
+    print(f"[users] {g.user['name']} changed their password", flush=True)
+    _start_session(g.user["name"])          # this browser stays in, the others don't
+    return jsonify({"ok": True})
+
+
+@app.route("/api/users", methods=["POST"])
+def api_users_add():
+    """Add a user. The first one switches the sign-in on: an admin, with the
+    password they typed. Later ones pick their own at the first sign-in."""
+    body = request.json or {}
+    if not _users.any():
+        if not body.get("password"):
+            return api_error("type a password", 400)
+        _users.add(body.get("name"), body["password"], admin=True, must_change=False)
+        _start_session(body["name"])
+        print(f"[users] sign-in switched on by {session['user']}", flush=True)
+        return jsonify({"ok": True})
+    if no := _need_admin():
+        return no
+    temp = _users.add(body.get("name"), body.get("password"), admin=body.get("admin"))
+    print(f"[users] {g.user['name']} added {_users.get(body['name'])['name']}", flush=True)
+    return jsonify({"ok": True, "password": temp})
+
+
+@app.route("/api/users/<name>", methods=["POST", "DELETE"])
+def api_users_change(name):
+    """reset: a temporary password; admin: true/false; DELETE: remove."""
+    if no := _need_admin():
+        return no
+    body = request.get_json(silent=True) or {}
+    out = {"ok": True}
+    if request.method == "DELETE":
+        _users.remove(name)
+        what = "removed"
+    elif body.get("reset"):
+        out["password"] = _users.set_password(name, body.get("password"), must_change=True)
+        what = "reset the password of"
+    elif "admin" in body:
+        _users.set_admin(name, body["admin"])
+        what = "made an admin:" if body["admin"] else "took admin from"
+    else:
+        return api_error("nothing to change", 400)
+    print(f"[users] {g.user['name']} {what} {name}", flush=True)
+    return jsonify(out)
 
 
 @app.route("/")
@@ -480,7 +603,7 @@ def api_devices():
                     "connected": True, "hostname": host,
                     "last_refresh": None})
     return jsonify({"devices": out,
-                    "sign_in": bool(load_settings().get("ui_password"))})
+                    "user": _public_user(g.user)})
 
 
 @app.route("/api/state")
@@ -3311,13 +3434,10 @@ def api_ivr_reload():
 def api_security():
     dev = req_device()
     parsed = parsed_or_refresh(dev)
-    s = load_settings()
     conf = hub.device_conf(dev)
     return jsonify({"device": dev, "audit": secmod.audit(parsed),
                     "host": (conf.get("ssh") or {}).get("host")
-                            or conf.get("telnet", {}).get("host", ""),
-                    "webapp": {"https": s.get("https", {}).get("enabled", False),
-                               "ui_password_set": bool(s.get("ui_password"))}})
+                            or conf.get("telnet", {}).get("host", "")})
 
 
 @app.route("/api/security/apply", methods=["POST"])
@@ -3356,27 +3476,16 @@ def api_security_apply():
                     "results": results, "errors": errors})
 
 
-@app.route("/api/security/webapp", methods=["POST"])
-def api_security_webapp():
-    """HTTPS and the sign-in password. An empty ui_password switches the
-    sign-in off; leaving it out keeps the current one."""
+@app.route("/api/account/webapp", methods=["POST"])
+def api_account_webapp():
+    """How this app is reached: HTTPS, and the address written into phones."""
     body = request.json or {}
     s = load_settings()
-    changed = []
-    if "https" in body and bool(body["https"]) != bool(s.get("https", {}).get("enabled")):
-        s.setdefault("https", {})["enabled"] = bool(body["https"])
-        changed.append("https (restart the app to take effect)")
-    if "ui_password" in body:
-        s["ui_password"] = str(body["ui_password"] or "")
-        changed.append("sign-in password" if s["ui_password"] else
-                       "sign-in switched off")
+    restart = bool(body.get("https")) != bool(s["https"].get("enabled"))
+    s["https"]["enabled"] = bool(body.get("https"))
+    s["app_host"] = str(body.get("app_host") or "").strip()
     save_settings(s)
-    if "ui_password" in body:
-        if s["ui_password"]:
-            _start_session(s)       # everyone else signs in again
-        else:
-            session.clear()
-    return jsonify({"ok": True, "changed": changed})
+    return jsonify({"ok": True, "restart": restart})
 
 
 @app.route("/api/dsp")
@@ -3680,7 +3789,6 @@ def _masked(s):
             for f in fields:
                 if box.get(f):
                     box[f] = _SECRET_MASK
-    s["ui_password_set"] = bool(s.pop("ui_password", None))
     for part in ("unifi", "sip_trunk"):
         if isinstance(s.get(part), dict):
             s[part].pop("password", None)
@@ -3717,8 +3825,8 @@ def api_settings():
                 after = {d["id"]: json.dumps(d, sort_keys=True) for d in s["devices"]}
                 # hang up on devices that were removed or changed
                 stale = [i for i in before if before[i] != after.get(i)]
-            elif k in ("ui_password", "https"):
-                continue    # only /api/security/webapp, which keeps you signed in
+            elif k == "https":
+                continue    # only /api/account/webapp
             elif k in DEFAULT_SETTINGS:
                 if isinstance(v, dict) and isinstance(s.get(k), dict):
                     s[k].update(v)

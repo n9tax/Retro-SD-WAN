@@ -11,7 +11,7 @@
   .login { width: 100%; max-width: 360px; }
   .login .brand { margin-bottom: 18px; }
   .login form { display: flex; flex-direction: column; gap: 12px; }
-  .login input { width: 100%; }
+  .login label:not(.checkbox) input { width: 100%; }
   .login button { width: 100%; padding: 9px; }
   .login .err { color: var(--red); min-height: 1.2em; margin: 0; }
 </style>
@@ -23,9 +23,21 @@
     <h1>Retro SD-WAN</h1>
   </div>
   <form id="f">
-    <label>Password <input id="p" type="password" autocomplete="current-password" autofocus required></label>
-    <button class="accent" id="go">Sign in</button>
-    <p class="err" id="err" role="alert"></p>
+    <label>User name <input id="u" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus required></label>
+    <label>Password <input id="p" type="password" autocomplete="current-password" required></label>
+    <label class="checkbox"><input class="show" type="checkbox"> show password</label>
+    <button class="accent">Sign in</button>
+    <p class="err" role="alert"></p>
+  </form>
+  <form id="f2" hidden>
+    <p style="margin:0">That was a temporary password. Choose your own to carry on.</p>
+    <input id="u2" autocomplete="username" hidden>
+    <label>New password <input id="n" type="password" autocomplete="new-password" minlength="8" required></label>
+    <label>Again <input id="n2" type="password" autocomplete="new-password" required></label>
+    <label class="checkbox"><input class="show" type="checkbox"> show password</label>
+    <button class="accent">Save and continue</button>
+    <p class="hint" style="margin:0">At least 8 characters.</p>
+    <p class="err" role="alert"></p>
   </form>
 </div>
 <script>
@@ -34,25 +46,47 @@ const next = (() => {
   const n = new URLSearchParams(location.search).get("next") || "/";
   return /^\/(?![\/\\])/.test(n) ? n : "/";    // same site only
 })();
-document.getElementById("f").addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  const btn = document.getElementById("go"), err = document.getElementById("err");
-  btn.disabled = true;
-  err.textContent = "";
-  try {
-    const r = await fetch("/api/login", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ password: document.getElementById("p").value }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) { location.href = next + (sessionStorage.getItem("retro_hash") || ""); return; }
-    err.textContent = d.error || "sign-in failed";
-    document.getElementById("p").select();
-  } catch (e) {
-    err.textContent = "can't reach the server: " + e.message;
-  } finally {
-    btn.disabled = false;
-  }
+const $ = (s) => document.querySelector(s);
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "sign-in failed");
+  return d;
+}
+const enter = () => { location.href = next + (sessionStorage.getItem("retro_hash") || location.hash); };
+
+function onSubmit(form, fn) {
+  $(form).addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = $(form + " button"), err = $(form + " .err");
+    btn.disabled = true;
+    err.textContent = "";
+    try { await fn(); }
+    catch (e) {
+      err.textContent = e instanceof TypeError ? "can't reach the server" : e.message;
+    } finally { btn.disabled = false; }
+  });
+  $(form + " .show").addEventListener("change", (ev) => {
+    for (const i of document.querySelectorAll(form + " label:not(.checkbox) input:not(#u)"))
+      i.type = ev.target.checked ? "text" : "password";
+  });
+}
+
+onSubmit("#f", async () => {
+  const d = await post("/api/login", { user: $("#u").value, password: $("#p").value })
+    .catch((e) => { $("#p").select(); throw e; });
+  if (!d.must_change) return enter();
+  $("#u2").value = $("#u").value;
+  $("#f").hidden = true;
+  $("#f2").hidden = false;
+  $("#n").focus();
+});
+onSubmit("#f2", async () => {
+  if ($("#n").value !== $("#n2").value) throw new Error("the two passwords don't match");
+  await post("/api/account/password", { current: $("#p").value, new: $("#n").value });
+  enter();
 });
 </script>
 </body>

@@ -72,6 +72,17 @@ h1 { margin: 0; font-size: calc(19px * var(--fs, 1)); letter-spacing: .04em; }
 .badge.on  { background: var(--ok-bg); color: var(--green); border: 1px solid var(--green); }
 .badge.off { background: var(--bad-bg); color: var(--red);   border: 1px solid var(--red); }
 
+/* the signed-in user's initials: opens the account page */
+.header-actions .avatar {
+  width: 34px; height: 34px; padding: 0; border-radius: 50%; flex: none;
+  background: var(--accent); border: 2px solid var(--accent); color: var(--on-accent);
+  font-weight: 700; font-size: calc(13px * var(--fs, 1)); line-height: 1;
+}
+.header-actions .avatar:hover { background: var(--accent-dark); }
+.header-actions .avatar.active { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--text); }
+.header-actions .avatar.nobody { background: none; color: var(--red); border-color: var(--red); }
+.ac-temp-pw { font-size: calc(18px * var(--fs, 1)); color: var(--accent); user-select: all; }
+
 nav#tabs {
   display: flex; gap: 2px; background: var(--panel); padding: 0 14px;
   border-bottom: 1px solid var(--line); flex-wrap: wrap;

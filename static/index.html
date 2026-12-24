@@ -27,7 +27,7 @@
       <option value="light">Light</option>
       <option value="borland">Borland</option>
     </select>
-    <button id="btn-logout" class="small" hidden>Log out</button>
+    <button id="btn-avatar" class="avatar" data-tab="account" title="Your account">?</button>
   </div>
 </header>
 
@@ -1246,7 +1246,9 @@
       <div id="sec-audit" class="cards"></div>
     </div>
     <div class="panel">
-      <h2>Passwords</h2>
+      <h2>Device passwords</h2>
+      <p class="hint">These are the router's or switch's own passwords. The password for this
+        web page is behind your initials, top right.</p>
       <div class="form-row">
         <label>Enable secret <input id="sec-enable" type="password" style="width:9em"></label>
         <label>VTY password <input id="sec-vty" type="password" style="width:9em"></label>
@@ -1302,22 +1304,6 @@
         <button id="sec-harden-apply" class="accent small">Apply</button>
       </div>
       <pre id="sec-out" class="mono-block" hidden></pre>
-    </div>
-    <div class="panel">
-      <h2>This web app <span id="wa-state" class="hint" style="margin:0 0 0 8px"></span></h2>
-      <div class="form-row">
-        <label>New password <input id="sec-uipw" type="password" autocomplete="new-password" style="width:14em"></label>
-        <label>Again <input id="sec-uipw2" type="password" autocomplete="new-password" style="width:14em"></label>
-        <button id="sec-signoff" class="danger small" hidden>Switch sign-in off</button>
-      </div>
-      <p class="hint">Changing it signs every other browser out. Phones and the router fetch
-        their files without signing in; they have nowhere to type a password.</p>
-      <div class="form-row">
-        <label title="written into every phone's config; leave blank to use whatever address your browser is on">Address phones and routers reach this app on
-          <input id="sec-apphost" placeholder="this page's address" style="width:12em"></label>
-        <label class="checkbox"><input id="sec-https" type="checkbox"> serve over HTTPS (self-signed, needs app restart)</label>
-        <button id="sec-webapp-apply" class="accent small">Save</button>
-      </div>
     </div>
   </section>
 
@@ -1439,6 +1425,58 @@
     </div>
   </section>
 
+  <section id="tab-account" class="tab">
+    <div class="panel" id="ac-first" hidden>
+      <h2>Sign-in is off</h2>
+      <p class="hint">Anyone who can reach this page can change your devices. Add yourself to
+        switch sign-in on; you can add more users afterwards.</p>
+      <form id="ac-first-form" class="form-row">
+        <label>User name <input id="ac-first-name" autocomplete="username" autocapitalize="none" required style="width:11em"></label>
+        <label>Password <input id="ac-first-pw" type="password" autocomplete="new-password" minlength="8" required style="width:13em"></label>
+        <label>Again <input id="ac-first-pw2" type="password" autocomplete="new-password" required style="width:13em"></label>
+        <button class="accent small">Switch sign-in on</button>
+      </form>
+    </div>
+    <div class="panel" id="ac-me" hidden>
+      <h2>Signed in as <span id="ac-name" class="mono"></span>
+        <span id="ac-role" class="hint" style="margin:0 0 0 6px"></span>
+        <span class="right"><button id="btn-logout" class="small">Log out</button></span></h2>
+      <form id="ac-pw-form" class="form-row">
+        <label>Current password <input id="ac-cur" type="password" autocomplete="current-password" required style="width:13em"></label>
+        <label>New password <input id="ac-new" type="password" autocomplete="new-password" minlength="8" required style="width:13em"></label>
+        <label>Again <input id="ac-new2" type="password" autocomplete="new-password" required style="width:13em"></label>
+        <button class="accent small">Change password</button>
+      </form>
+      <p class="hint" style="margin-bottom:0">At least 8 characters.</p>
+    </div>
+    <div class="panel" id="ac-users" hidden>
+      <h2>Users</h2>
+      <div class="table-scroll"><table id="ac-table">
+        <thead><tr><th>User</th><th></th><th>Last sign-in</th><th></th><th></th></tr></thead>
+        <tbody></tbody></table></div>
+      <form id="ac-add-form" class="form-row" style="margin-top:14px">
+        <label>New user <input id="ac-add-name" autocomplete="off" autocapitalize="none" required style="width:11em"></label>
+        <label class="checkbox"><input id="ac-add-admin" type="checkbox"> manages users</label>
+        <button class="accent small">Add user</button>
+      </form>
+      <p id="ac-temp" hidden>Temporary password for <b id="ac-temp-name"></b>:
+        <span id="ac-temp-pw" class="mono ac-temp-pw"></span><br>
+        <span class="hint">Shown only this once. They choose their own at the first sign-in.</span></p>
+      <p class="hint" style="margin-bottom:0">Everyone here can use every tab.</p>
+    </div>
+    <div class="panel">
+      <h2>This web app</h2>
+      <div class="form-row">
+        <label title="written into every phone's config; leave blank to use whatever address your browser is on">Address phones and routers reach this app on
+          <input id="ac-apphost" placeholder="this page's address" style="width:12em"></label>
+        <label class="checkbox"><input id="ac-https" type="checkbox"> serve over HTTPS (self-signed, needs app restart)</label>
+        <button id="ac-web-save" class="accent small">Save</button>
+      </div>
+      <p class="hint" style="margin-bottom:0">Phones and the router fetch their files without signing
+        in; they have nowhere to type a password.</p>
+    </div>
+  </section>
+
   <section id="tab-settings" class="tab">
     <div class="panel">
       <h2>Devices <button id="dev-add" class="accent small">+ Add device</button></h2>
@@ -1493,6 +1531,7 @@
 <script src="traffic.js"></script>
 <script src="backups.js"></script>
 <script src="callaudit.js"></script>
+<script src="account.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

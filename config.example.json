@@ -32,7 +32,6 @@
   "cdr_autopoll": { "enabled": false, "interval_sec": 60 },
   "listen": { "host": "0.0.0.0", "port": 8080 },
   "https": { "enabled": false },
-  "ui_password": "",
   "phones": { "gmt_offset_sec": -18000 },
   "dial_plan": {
     "trunk_port": "0/3/0:23",

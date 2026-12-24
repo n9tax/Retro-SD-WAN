@@ -47,9 +47,12 @@ async function busy(btn, fn) {
 }
 
 // ---------- tabs ----------
-$$("#tabs button").forEach((b) =>
+// the initials top right open a page like the tabs do
+const TAB_BUTTONS = "#tabs button, #btn-avatar";
+const activeTab = () => $$(TAB_BUTTONS).find((b) => b.classList.contains("active"))?.dataset.tab;
+$$(TAB_BUTTONS).forEach((b) =>
   b.addEventListener("click", () => {
-    $$("#tabs button").forEach((x) => x.classList.remove("active"));
+    $$(TAB_BUTTONS).forEach((x) => x.classList.remove("active"));
     $$(".tab").forEach((x) => x.classList.remove("active"));
     b.classList.add("active");
     $("#tab-" + b.dataset.tab).classList.add("active");
@@ -85,7 +88,7 @@ async function loadDevices() {
     DEVICE = DEVICES.length ? DEVICES[0].id : null;
   $("#device-select").innerHTML = DEVICES.map((x) =>
     `<option value="${esc(x.id)}" ${x.id === DEVICE ? "selected" : ""}>${esc(x.name)}</option>`).join("");
-  $("#btn-logout").hidden = !d.sign_in;
+  showAvatar(d.user);
   applyRoleTabs();
 }
 
@@ -114,7 +117,7 @@ $("#device-select").addEventListener("change", async (e) => {
   CONSOLE_PROMPT = null;
   applyRoleTabs();
   await loadState().catch((err) => toast(err.message, true));
-  const active = $("#tabs button.active").dataset.tab;
+  const active = activeTab();
   if (TAB_LOADERS[active]) TAB_LOADERS[active]().catch((err) => toast(err.message, true));
 });
 
@@ -158,7 +161,7 @@ $("#btn-refresh").addEventListener("click", (e) =>
     await api("/api/refresh", { body: {} });
     toast("running-config re-read from router");
     await loadState();
-    const active = $("#tabs button.active").dataset.tab;
+    const active = activeTab();
     if (TAB_LOADERS[active]) await TAB_LOADERS[active]();
   })
 );
@@ -1731,8 +1734,6 @@ async function loadSecurity() {
   PubkeyAcceptedAlgorithms +ssh-rsa`;
   $("#sec-encrypt").checked = a.password_encryption;
   $("#sec-nohttp").checked = !a.http_server;
-  $("#sec-https").checked = d.webapp.https;
-  await loadWebapp(d.webapp);
 }
 function secOut(r) {
   $("#sec-out").hidden = false;
@@ -1800,41 +1801,6 @@ $("#sec-harden-apply").addEventListener("click", (e) =>
     await loadSecurity();
   })
 );
-async function loadWebapp(w) {
-  const on = w.ui_password_set;
-  $("#wa-state").textContent = on ? "— a password is needed to open it"
-    : "— anyone who can reach it can use it";
-  $("#sec-uipw").placeholder = on ? "(unchanged if blank)" : "set one to switch sign-in on";
-  $("#sec-uipw").value = $("#sec-uipw2").value = "";
-  $("#sec-signoff").hidden = !on;
-  $("#sec-apphost").value = (await api("/api/settings")).app_host || "";
-}
-$("#sec-webapp-apply").addEventListener("click", (e) =>
-  busy(e.target, async () => {
-    const pw = $("#sec-uipw").value, body = { https: $("#sec-https").checked };
-    if (pw !== $("#sec-uipw2").value) throw new Error("the two passwords don't match");
-    if (pw) body.ui_password = pw;
-    await api("/api/settings", { body: { app_host: $("#sec-apphost").value.trim() } });
-    const r = await api("/api/security/webapp", { body });
-    toast("saved: " + (r.changed.join(", ") || "settings"));
-    await loadDevices();
-    await loadSecurity();
-  })
-);
-$("#sec-signoff").addEventListener("click", (e) => {
-  if (!confirm("Switch sign-in off? Anyone who can reach this page could then change your routers.")) return;
-  busy(e.target, async () => {
-    await api("/api/security/webapp", { body: { ui_password: "" } });
-    toast("sign-in is off");
-    await loadDevices();
-    await loadSecurity();
-  });
-});
-$("#btn-logout").addEventListener("click", async () => {
-  await api("/api/logout", { body: {} }).catch(() => {});
-  location.href = "/login.html";
-});
-
 // ---------- colour theme (this browser's own choice; theme.js applies it first) ----------
 $("#theme-select").value = document.documentElement.getAttribute("data-theme") || "dark";
 $("#theme-select").addEventListener("change", (e) => {

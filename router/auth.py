@@ -1,4 +1,4 @@
-"""Sign-in to this web app: rate limiting for the shared password."""
+"""Sign-in to this web app: slowing down password guessing."""
 import threading
 import time
 

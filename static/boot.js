@@ -30,6 +30,7 @@ const TAB_LOADERS = {
   billing: loadBilling,
   config: loadRaw,
   backups: loadBackups,
+  account: loadAccount,
   settings: async () => { await loadSettings(); loadUnifi().catch(() => {}); },
 };
 
@@ -38,7 +39,7 @@ const TAB_LOADERS = {
     try { sessionStorage.removeItem("retro_hash"); } catch {}
     const tab = location.hash.slice(1);          // read before a tab click rewrites it
     await loadDevices();
-    const want = $$("#tabs button").find((b) =>
+    const want = $$(TAB_BUTTONS).find((b) =>
       b.dataset.tab === tab && b.style.display !== "none");
     if (want && tab !== "dashboard") {
       want.click();                              // #netmap etc. opens that tab
