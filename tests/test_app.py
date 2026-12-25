@@ -299,6 +299,40 @@ def test_call_audit(c):
     row = done["circuits"]["rows"][0]
     assert done["ok"] and row["labels"]["ok"] == row["labels"]["all"] > 1, (done["errors"], row)
     assert "101/PRI/BELL/TELCO" in show(c, "show running-config")["output"]
+
+    # listening to the T1: nobody else has its keepalive
+    A.LISTEN_SEC = 1
+    got = ok(c.post("/api/circuits/find", json={}))
+    assert got["found"] == [] and got["missed"] == [], got
+    assert [(x["place"], x["port"]) for x in got["alone"]] == [(f"dev:{VG}", "0/3/0")], got
+
+    # what explains the result survives a restart, when nothing is in memory
+    rep = ok(c.post("/api/callaudit/run", json={"refresh": True}))
+    A._audit_cache.clear()
+    assert ok(c.get("/api/callaudit"))["last"]["unlisted"] == rep["unlisted"], rep["unlisted"]
+
+    # the suggested fixes go out only on request, and only if the router is
+    # still what the audit saw
+    rep = ok(c.post("/api/callaudit/run", json={"refresh": True}))
+    assert [f["device"] for f in rep["fix"]["commands"]] == [VG], rep["fix"]
+    send = lambda t: c.post("/api/callaudit/apply", json={"router": VG, "t": t})    # noqa: E731
+    assert send(1).status_code == 409                               # an older audit
+    for line in ("configure terminal", "dial-peer voice 78 pots", "end"):
+        show(c, line)
+    r = send(rep["t"])
+    assert r.status_code == 409 and "changed" in r.get_json()["error"], r.data
+    rep = ok(c.post("/api/callaudit/run", json={"refresh": True}))
+    saved = len(A._backups.versions(VG))
+    r = ok(send(rep["t"]))
+    assert r["ok"] and len(A._backups.versions(VG)) == saved + 1, r["errors"]
+    bad = lambda r: r["summary"]["fail"] + r["summary"]["warn"]                     # noqa: E731
+    assert bad(ok(c.post("/api/callaudit/run", json={"refresh": True}))) == rep["fix"]["after"]["fail"] < bad(rep)
+
+    # a page that hasn't seen a new device can't wipe it out by saving
+    devs = ok(c.get("/api/settings"))["devices"]
+    r = c.post("/api/settings", json={"devices": devs[1:], "known": [d["id"] for d in devs[1:]]})
+    assert r.status_code == 409 and devs[0]["name"] in r.get_json()["error"], r.data
+    ok(c.post("/api/settings", json={"devices": devs, "known": [d["id"] for d in devs]}))
     print("call audit OK")
 
 

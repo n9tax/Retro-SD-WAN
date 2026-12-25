@@ -49,6 +49,7 @@ const TAB_LOADERS = {
     }
   } catch (e) { toast(e.message, true); }
   setInterval(() => loadState().catch(() => {}), 30000);
+  setInterval(() => loadDevices().catch(() => {}), 30000);   // another browser may have added one
   extTimer = setInterval(extTick, 3000);
   trSchedule();
 })();

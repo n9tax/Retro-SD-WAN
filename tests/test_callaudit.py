@@ -12,6 +12,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sandbox                                            # noqa: E402,F401
+from router import cabling as cab                         # noqa: E402
 from router import callaudit as ca                        # noqa: E402
 from router import circuits as ck                         # noqa: E402
 from router import dialplan                               # noqa: E402
@@ -235,6 +236,93 @@ def test_live():
     print("live state OK")
 
 
+UP = {"l1": "ACTIVE", "l2": "MULTIPLE_FRAME_ESTABLISHED", "up": True}
+OFF = {"l1": "DEACTIVATED", "l2": "TEI_ASSIGNED", "up": False}
+
+
+def test_wrong_turns():
+    """Calls that do go somewhere, just not to the right place."""
+    has = lambda rep, name: next((c["commands"] for c in rep["fix"]["commands"]     # noqa: E731
+                                  if c["name"] == name), [])
+    # HUB sends all of 4... to the phone company: BARN's 41 needs a longer match
+    wide = HUB.replace("destination-pattern 41..", "destination-pattern 49..") + (
+        "dial-peer voice 4 pots\n description old block\n destination-pattern 4...\n port 0/3/0:23\n"
+        " forward-digits all\n")
+    rep = expect("wrong", "destination-pattern 41..", hub=wide)
+    assert any("4100" in c and "old block" in c for c in rep["fix"]["cautions"]), rep["fix"]["cautions"]
+    # two equal patterns, one to the wrong place: that one becomes the fallback
+    rep = expect("random", hub=HUB + "dial-peer voice 8 pots\n destination-pattern 41..\n port 0/3/0:23\n"
+                                     " forward-digits all\n")
+    assert has(rep, "HUB") == ["dial-peer voice 8 pots", " preference 1", "exit"], has(rep, "HUB")
+    # an outside line on 4 + 10 digits: the new pattern stays narrow, and ends in $
+    rep = expect("nomatch", hub=HUB.replace("destination-pattern 41..", "destination-pattern 49..")
+                 + "dial-peer voice 9 voip\n destination-pattern 4..........\n session target ipv4:198.51.100.1\n")
+    assert " destination-pattern 410.$" in has(rep, "HUB"), has(rep, "HUB")
+    assert any("4.........." in c and "analog phone" in c for c in rep["fix"]["cautions"]), rep["fix"]["cautions"]
+    n = net(hub=ca.apply_text(HUB.replace("destination-pattern 41..", "destination-pattern 49.."), has(rep, "HUB"))
+            + "dial-peer voice 9 voip\n destination-pattern 4..........\n session target ipv4:198.51.100.1\n")
+    assert n.call("barn", n.nodes["barn"].sources[0], "4100")["end"][1] == "barn"
+    assert trace(n, "case", "3230", "4100")["code"] == "ok"
+    # numbers side by side share a pattern
+    assert ca._cover(["201", "202", "203", "208", "0", "411"], [], 2) == ["0$", "20[1-38]$", "411$"]
+    assert sorted(ca._cover(["4201", "4202", "4207", "2600", "2900"], ["4203", "2700", "4300"], 2)) == \
+        ["2[69]..", "420[127]"]
+    # a phone system without a circuit isn't thousands of failures, it's one remark
+    rep = ca.report(net(trunks={"case|0/3/0:23": "hub|0/2/0:23"}))
+    assert rep["islands"] == [{"name": "Telco", "numbers": 3}] and not rep["summary"]["fail"], rep["summary"]
+    print("wrong turns OK")
+
+
+def test_sleeping_peer():
+    """What a dead T1 hides: the call works today, and won't once it's up."""
+    spare = PRI.format(p="0/1/0", extra="") + ("dial-peer voice 77 pots\n destination-pattern .\n"
+                                              " direct-inward-dial\n port 0/1/0:23\n")
+    state = {"0/2/0:23": UP, "0/3/0:23": UP}
+    rep = ca.report(net(hub=HUB + spare, live={"hub": {"isdn": dict(state, **{"0/1/0:23": OFF})}}))
+    assert not rep["summary"]["fail"], rep["summary"]
+    i = next(i for i in rep["issues"] if i["code"] == "asleep")
+    assert "dial peer 77" in i["reason"] and "incoming called-number" in i["reason"], i
+    cmds = next(c for c in rep["fix"]["commands"] if c["name"] == "HUB")["commands"]
+    assert cmds[:3] == ["dial-peer voice 77 pots", " no destination-pattern .", " incoming called-number ."], cmds
+    raw = ca.apply_text(HUB + spare, cmds)
+    assert " destination-pattern .\n" not in raw, raw[-300:]
+    # with it up, those calls really do fail
+    rep = ca.report(net(hub=HUB + spare, live={"hub": {"isdn": dict(state, **{"0/1/0:23": UP})}}))
+    assert rep["summary"]["fail"], rep["summary"]
+    print("sleeping peer OK")
+
+
+def test_cabling():
+    """Keepalives give away what is plugged into what."""
+    text = lambda ago, i=(9, 90), o=(9, 90): (                                       # noqa: E731
+        f"  Last input 00:00:{ago:02d}, output never, output hang never\n     {i[0]} packets input, {i[1]} bytes, "
+        f"0 no buffer\n     {o[0]} packets output, {o[1]} bytes, 0 underruns\n")
+    assert cab.parse(text(22, (3247, 12987), (3251, 12999))) == (22, (3247, 12987, 3251, 12999))
+    assert cab.parse("  Last input never, output never\n")[0] is None and cab.parse("  Last input 2w3d, x")[0] is None
+
+    def port(key, network, phase, step=0.9, every=30, **kw):
+        p, t = cab.Port(key, network), 1000.0 + len(key[0]) * 0.13
+        while t < 1062:
+            p.heard(t, t + 0.1, text(int((t + 0.05 - phase) % every), **kw))
+            t += step
+        return p
+    a, b, c, d = ("hub", "0/0:23"), ("hub", "0/1:23"), ("left", "1/0:23"), ("right", "1/0:23")
+    got = cab.match([port(a, True, 5.0, 1.3), port(b, True, 5.6, 1.3), port(c, False, 5.6), port(d, False, 5.0),
+                     port(("hub", "2/0:23"), True, 1, every=10)])
+    assert sorted(got["pairs"]) == [(a, d), (b, c)] and got["alone"] == [("hub", "2/0:23")], got
+    # exactly in step, but the packet counts tell them apart
+    n1, n2 = {"i": (4000, 16000), "o": (4004, 16012)}, {"i": (700, 2800), "o": (700, 2800)}
+    back = {"i": n1["o"], "o": n1["i"]}
+    got = cab.match([port(a, True, 5, **n1), port(b, True, 5, **n2), port(c, False, 5, **n2), port(d, False, 5, **back)])
+    assert sorted(got["pairs"]) == [(a, d), (b, c)] and not got["unsure"], got
+    # nothing to tell them apart: it says so instead of guessing
+    got = cab.match([port(a, True, 5), port(b, True, 5), port(c, False, 5), port(d, False, 5)])
+    assert not got["pairs"] and got["unsure"], got
+    # two user sides can't be one cable
+    assert not cab.match([port(a, False, 5), port(c, False, 5)])["pairs"]
+    print("cabling OK")
+
+
 def test_checks():
     n = net(case=CASE.replace("voice-port 0/0/1\n", "voice-port 0/0/1\n connection plar 5555\n"),
             hub=HUB.replace(" isdn protocol-emulate network\n", ""), barn=BARN + jack("0/0/1", 1000))
@@ -269,7 +357,7 @@ def test_new_number():
     long = net(hub=HUB.replace(" destination-pattern 2...\n", " destination-pattern 29..\n")
                + "dial-peer voice 70 voip\n destination-pattern ..........\n session target ipv4:198.51.100.1\n")
     c = ca.report(long)["fix"]["cautions"]
-    assert len(c) == 1 and "HUB" in c[0] and "dial peers 70" in c[0], c
+    assert len(c) == 1 and "HUB" in c[0] and "dial peer 70" in c[0], c
     assert " destination-pattern 47.." in rep["fix"]["commands"][0]["commands"]
     assert rep["fix"]["after"]["fail"] == 0, rep["fix"]["left"]
     print("new number OK")
@@ -344,6 +432,6 @@ def test_circuits():
 
 
 for t in (test_circuits, test_patterns, test_good, test_unused_numbers, test_faults, test_allow_connections,
-          test_translation, test_live, test_checks, test_new_number):
+          test_translation, test_live, test_wrong_turns, test_sleeping_peer, test_cabling, test_checks, test_new_number):
     t()
 print("ALL PASS")

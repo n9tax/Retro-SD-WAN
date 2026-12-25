@@ -35,6 +35,7 @@ from router.generate import (generate_t1_commands, generate_dial_peer_commands,
                              DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
 from router import auth as authmod
 from router import backup as backupmod
+from router import cabling as cablingmod
 from router import callaudit as auditmod
 from router import cdr as cdrmod
 from router import circuits as circuitsmod
@@ -891,6 +892,21 @@ def _tc_nmc(dev):
                            n.get("write_community") or "private")
 
 
+_tc_watches = {}       # device id -> (NMC settings, ModemWatch)
+_tc_watch_lock = threading.Lock()
+
+
+def _tc_watch(dev):
+    nmc = _tc_nmc(dev)
+    if nmc is None:
+        return None
+    conf = (nmc.host, nmc.community)
+    with _tc_watch_lock:
+        if _tc_watches.get(dev, (None,))[0] != conf:
+            _tc_watches[dev] = (conf, tcmod.ModemWatch(nmc))
+        return _tc_watches[dev][1]
+
+
 def _tc_nmc_required(dev):
     nmc = _tc_nmc(dev)
     if nmc is None:
@@ -928,25 +944,23 @@ def api_tc_chassis():
 
 @app.route("/api/tc/modems")
 def api_tc_modems():
-    """Every modem channel + timeslot, live from the NMC, with the ARC's
+    """Every modem channel + timeslot as the background reader last saw them
+    (it starts here; the first round takes some seconds), with the ARC's
     connection table merged in (user / PPP / start time per slot:mod)."""
     dev = req_device("tc")
-    out = {"modems": [], "spans": [], "connections": [],
+    out = {"modems": [], "spans": [], "connections": [], "total": 0,
            "nmc_error": None, "arc_error": None}
-    nmc = _tc_nmc(dev)
-    if nmc:
-        try:
-            out["modems"] = tcmod.modems(nmc)
-            out["spans"] = tcmod.timeslots(nmc)
-        except tcmod.TcError as e:
-            out["nmc_error"] = str(e)
-    else:
-        out["nmc_error"] = "no NMC address configured"
     try:
         out["connections"] = tcmod.parse_connections(
             hub.session(dev).run("list connections", timeout=45))
     except (tcmod.TcError, RouterError) as e:
         out["arc_error"] = str(e)
+    watch = _tc_watch(dev)
+    if watch:
+        out.update(watch.view(hot=[c["slot"] * 1000 + c["mod"] for c in out["connections"]
+                                   if c["slot"] and c["mod"]]))
+    else:
+        out["nmc_error"] = "no NMC address configured"
     byport = {(c["slot"], c["mod"]): c for c in out["connections"]}
     for m in out["modems"]:
         c = byport.get((m["slot"], m["channel"]))
@@ -1004,9 +1018,13 @@ def api_tc_modem():
     b = request.json or {}
     slot, chan = int(b.get("slot", 0)), int(b.get("channel", 0))
     if b.get("action") == "hangup":
-        return _tc_apply(dev, tcmod.hangup_command(slot, chan), save=False)
+        r = _tc_apply(dev, tcmod.hangup_command(slot, chan), save=False)
+        if _tc_watch(dev):
+            _tc_watch(dev).modem_changed(slot, chan)
+        return r
     if b.get("action") == "reset":
         tcmod.modem_reset(_tc_nmc_required(dev), slot, chan)
+        _tc_watch(dev).modem_changed(slot, chan)
         return jsonify({"ok": True})
     return api_error("action must be hangup or reset", 400)
 
@@ -1015,9 +1033,10 @@ def api_tc_modem():
 def api_tc_timeslot():
     dev = req_device("tc")
     b = request.json or {}
-    tcmod.ds0_command(_tc_nmc_required(dev), b.get("span_entity"),
-                      b.get("ts"), b.get("action"))
-    return jsonify({"ok": True})
+    note = tcmod.ds0_command(_tc_nmc_required(dev), b.get("span_entity"),
+                             b.get("ts"), b.get("action"))
+    _tc_watch(dev).timeslot_changed(int(b["span_entity"]), int(b["ts"]))
+    return jsonify({"ok": True, "note": note})
 
 
 @app.route("/api/tc/save", methods=["POST"])
@@ -1028,12 +1047,18 @@ def api_tc_save():
     out["arc"] = hub.session(dev).save_config()
     nmc = _tc_nmc(dev)
     if nmc:
+        watch = _tc_watch(dev)
+        watch.paused = True
         try:
             tcmod.nmc_save(nmc)
             out["nmc"] = True
         except tcmod.TcError as e:
             out["nmc"] = str(e)
-    return jsonify(out)
+        finally:
+            watch.paused = False
+    bad = ([] if out["arc"] else ["the HiPer ARC refused"]) + (
+        [out["nmc"]] if isinstance(out["nmc"], str) else [])
+    return jsonify({**out, "ok": not bad, "error": "; ".join(bad)})
 
 
 # ---------------- link state / events ----------------
@@ -2248,7 +2273,10 @@ def _circuit_view(net=None, circuits=None):
                                      if re.match(r"(?i)(gig|fast|ten|eth)", i["name"])]}
              for n in net.nodes.values()}
     used = {(c[e]["place"], c[e]["port"]) for c in circuits for e in "az"}
-    loose = [{"place": f"dev:{n.id}", "name": n.name, "port": c["id"],
+    def up(n, port):
+        vp = next(iter(circuitsmod.voice_ports(n, port)), None)
+        return bool(vp and vp in (n.live.get("isdn") or {}) and not n.trunk_down(vp))
+    loose = [{"place": f"dev:{n.id}", "name": n.name, "port": c["id"], "up": up(n, c["id"]),
               "rides": [f"{x['type']} {x['slots']}" for x in circuitsmod.services(n, c["id"])]}
              for n in net.nodes.values() for c in n.parsed["controllers"]
              if (f"dev:{n.id}", c["id"]) not in used and circuitsmod.services(n, c["id"])]
@@ -2319,6 +2347,71 @@ def api_callaudit_config():
     return jsonify({"ok": True, "config": s["call_audit"], "circuits": _circuit_view()})
 
 
+LISTEN_SEC = 62          # two keepalives, 30 s apart at most
+
+
+@app.route("/api/circuits/find", methods=["POST"])
+def api_circuits_find():
+    """Work out which T1 is plugged into which (router/cabling.py), about a
+    minute of show commands. -> what the circuit list should say; it isn't
+    changed here."""
+    if not _audit_lock.acquire(blocking=False):
+        return api_error("an audit is already running", 409)
+    try:
+        net, read, circuits = _audit_net()
+        ports = {}
+        for n in net.nodes.values():
+            if _audit_cache[n.id]["how"] != "live":
+                continue
+            isdn = auditmod.parse_isdn_status(
+                hub.session(n.id).run("show isdn status", timeout=60).replace("\r", ""))
+            for p, st in isdn.items():
+                if st["up"]:
+                    i = next((i for i in n.parsed["interfaces"] if i["name"] == "Serial" + p), None)
+                    ports.setdefault(n.id, []).append(cablingmod.Port(
+                        (n.id, p), bool(i and i["isdn_protocol_emulate"] == "network")))
+        end, missed = time.time() + LISTEN_SEC, []
+
+        def listen(dev):
+            try:
+                while time.time() < end:
+                    for p in ports[dev]:
+                        t = time.time()
+                        text = hub.session(dev).run(cablingmod.command(p.key[1]), timeout=20)
+                        p.heard(t, time.time(), text)
+                    if all(len(p.beats) > 2 for d in ports.values() for p in d):
+                        return
+                    time.sleep(0.3)
+            except Exception as e:
+                missed.append(f"{net.nodes[dev].name}: {e}")
+        if ports:
+            with ThreadPoolExecutor(max_workers=len(ports)) as ex:
+                list(ex.map(listen, ports))
+        got = cablingmod.match([p for d in ports.values() for p in d])
+    finally:
+        _audit_lock.release()
+
+    def end_of(key):
+        return {"place": f"dev:{key[0]}", "port": key[1].split(":")[0]}
+
+    def says(key):
+        """what its dial peers call it, for a port nobody answered"""
+        return next((q["desc"] for q in net.nodes[key[0]].peers if key[1] in q["ports"] and q["desc"]), "")
+    listed = {(c[e]["place"], c[e]["port"]): (c, f) for c in circuits if c["type"] == "T1"
+              for e, f in ("az", "za")}
+    found = []
+    for a, z in got["pairs"]:
+        a, z = end_of(a), end_of(z)
+        was = [listed[k] for k in ((a["place"], a["port"]), (z["place"], z["port"])) if k in listed]
+        same = len(was) == 2 and was[0][0]["num"] == was[1][0]["num"]
+        found.append({"a": a, "z": z, "status": "same" if same else "moved" if was else "new",
+                      "replaces": sorted({c["num"] for c, _ in was}) if not same else []})
+    return jsonify({"found": found, "missed": missed,
+                    "unsure": [[end_of(k) for k in g] for g in got["unsure"]],
+                    "alone": [{**end_of(k), "says": says(k)} for k in got["alone"]],
+                    "unread": [r["name"] for r in read if r["how"] != "live"]})
+
+
 @app.route("/api/circuits/labels", methods=["POST"])
 def api_circuits_labels():
     """Descriptions that carry the circuit IDs. {preview} lists the commands
@@ -2379,13 +2472,49 @@ def api_callaudit_run():
                 return api_error(f"{number} isn't on any router yet — pick the router "
                                  "you want to add it to", 400)
         rep = auditmod.report(net, number or None)
-        rep.update(routers=read, t=time.time(), number=number or None, added=added)
+        view = _circuit_view()
+        # kept with the result: it explains the failures even after a restart
+        rep.update(routers=read, t=time.time(), number=number or None, added=added,
+                   unlisted=[{k: l[k] for k in ("place", "name", "port")} for l in view["loose"] if l["up"]])
         if not number:
             tmp = AUDIT_PATH + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(rep, f)
             os.replace(tmp, AUDIT_PATH)
-        return jsonify({**rep, "circuits": _circuit_view()})
+        return jsonify({**rep, "circuits": view})
+    finally:
+        _audit_lock.release()
+
+
+@app.route("/api/callaudit/apply", methods=["POST"])
+def api_callaudit_apply():
+    """Send one router the commands the last audit suggested for it
+    (running-config only). Its config is backed up first, and if it changed
+    since the audit nothing is sent."""
+    dev, t = (request.json or {}).get("router"), (request.json or {}).get("t")
+    last = _audit_saved() or {}
+    fix = next((f for f in (last.get("fix") or {}).get("commands", []) if f["device"] == dev), None)
+    if not fix or last.get("t") != t:
+        return api_error("that suggestion is from an older audit; check again first", 409)
+    if not _audit_lock.acquire(blocking=False):
+        return api_error("an audit is already running", 409)
+    try:
+        cfg = hub.device_conf(dev)
+        was = _audit_cache.get(dev)
+        _audit_read(cfg)
+        now = _audit_cache[dev]
+        if now["how"] != "live":
+            raise RouterError(f"{fix['name']} didn't answer: {now['error']}")
+        if not was or was["how"] != "live":
+            return api_error("read the routers and check again first", 409)
+        if backupmod.normalize(was["raw"]) != backupmod.normalize(now["raw"]):
+            return api_error(f"{fix['name']} has changed since the audit; check again first", 409)
+        _backups.save(dev, now["raw"], keep=int(load_settings()["backups"]["keep"]))
+        results, errors = hub.session(dev).apply_config(fix["commands"])
+        _audit_read(cfg)
+        print(f"[audit] {(g.user or {}).get('name', 'somebody')} sent {len(fix['commands'])} lines to "
+              f"{fix['name']}" + (f", {len(errors)} refused" if errors else ""), flush=True)
+        return jsonify({"ok": not errors, "errors": errors, "results": results})
     finally:
         _audit_lock.release()
 
@@ -2411,13 +2540,12 @@ def api_callaudit_trace():
         calls = [lambda live: net.call(hit[0][0], hit[0][1], to, live)]
     out = []
     for run in calls:
-        r = net.judge(to, run(False))
-        now = net.judge(to, run(True)) if r["code"] == "ok" else r
-        if now["code"] != "ok":
-            out.append({"status": "down" if r["code"] == "ok" else "fail",
-                        "reason": now["reason"], "hops": now["hops"]})
-        else:
-            out.append({"status": "ok", "reason": r["reason"], "hops": now["hops"]})
+        now = net.judge(to, run(True))
+        up = net.judge(to, run(False)) if now["code"] != "ok" else now
+        if now["code"] == "down" and up["code"] != "ok":
+            now = up
+        out.append({"status": "ok" if now["code"] == "ok" else "down" if up["code"] == "ok" else "fail",
+                    "reason": now["reason"], "hops": now["hops"]})
     return jsonify({"from": frm, "to": to, "paths": out})
 
 
@@ -3820,6 +3948,11 @@ def api_settings():
                 ids = [d["id"] for d in v]
                 if len(ids) != len(set(ids)):
                     return api_error("duplicate device ids", 400)
+                unseen = [d.get("name") or d["id"] for d in s["devices"]
+                          if "known" in body and d["id"] not in body["known"]]
+                if unseen:
+                    return api_error("another browser added " + ", ".join(unseen) +
+                                     " meanwhile; reload the page, then make your change", 409)
                 before = {d["id"]: json.dumps(d, sort_keys=True) for d in s["devices"]}
                 s["devices"] = _unmask_devices(v, s["devices"])
                 after = {d["id"]: json.dumps(d, sort_keys=True) for d in s["devices"]}

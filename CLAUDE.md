@@ -92,7 +92,14 @@ and shared sqlite over a synced folder risks corruption).
   what a T1 is plugged into; the audit's links are derived from it. The number
   is the identity, codes are display only. Labels go in front of an existing
   description and skip dial peers 899-999 (the dial plan rewrites those).
-- Suggested peers use tags 800-898 and are only shown, never sent.
+- Judged on today's live state first; a peer that works only because a T1 is
+  down is reported as `asleep`. A tie between equal patterns is random on IOS
+  too, so it's a warning (`random`), fixed with `preference`.
+- Suggestions: new peers use tags 800-898, but existing peers can be edited too
+  (preference, `incoming called-number`). `POST /api/callaudit/apply` sends only
+  what the saved audit suggested, after re-reading the router and a backup.
+- `router/cabling.py`: both ends of a PRI hear each other's keepalives, so "Last
+  input" times and packet counters pair the ports. Read-only.
 - Unsure: how IOS ranks `[..]` against `.`, and translation profile + digit
   strip on the same POTS peer.
 
@@ -260,6 +267,25 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   configuration` wipes the card behind an undocumented prompt. Blocked
   outright: delete configuration/file, reboot, reset, kill, format.
 - NMC command tables need Function + Force in ONE SET PDU.
-- Parsers were built from the 4.1/4.5 manuals + usr-tc list samples and
-  tested against a fake ARC and an snmpd serving NMC OIDs — NOT yet
-  against the real chassis. First contact: diff real output vs parsers.
+- Checked against the real chassis (ARC V5.3.3, HiPer NMC, three 24-ch
+  HiPer DSPs): every read, add/disable/delete user, add/delete pool,
+  disconnect, hangup, modem reset and timeslot busy-out, on live calls.
+  tests/test_tc.py holds the real output formats with made-up names.
+- `list users` status: ACTIVE = signed in now, INACTIVE = fine but not
+  signed in, DISABLE = can't sign in. "(D)" marks a default. Fields are
+  cut at the heading's column positions; cells can be empty.
+- The NMC is slow and serial: ~0.1 s per modem or timeslot, parallel
+  requests don't help, 12 varbinds per PDU is fine and 16 is tooBig.
+  Walking one column over 72 modems takes minutes, so ModemWatch reads
+  in the background, one GET per modem, only while somebody looks.
+- The NMC agrees to a SET before the card has acted. The outcome is in
+  the result column (command column + 3) and a code after it; `_command`
+  waits for it. Never report success from the SET alone. saveToNvram takes
+  40-60 s and the NMC doesn't answer at all for parts of that.
+- Timeslot status 1 "other" is what a first read gives before the NMC has
+  asked the card; read again before believing it.
+- Busy-out: a span set to 5ESS goes out (27) at once and the next call
+  takes another timeslot. One set to NI-2 (usrds1CfgPriSwitchType 6)
+  goes out exactly 120 s later, as if waiting for the far end to
+  acknowledge; "in service" sent meanwhile reports success and the
+  timeslot still goes out afterwards.

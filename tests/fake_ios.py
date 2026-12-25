@@ -417,6 +417,16 @@ def voice_show(base):
             "0/0/0           --  fxs-ls      up    up   off-hook idle     y",
             "0/0/1           --  fxs-ls      up    dorm on-hook  idle     y",
             "0/3/0:23        18  xcc-voice   up    up   none     none     y"])
+    if base == "show isdn status":
+        return "\r\n".join([
+            "Global ISDN Switchtype = primary-ni", "ISDN Serial0/3/0:23 interface",
+            "    Layer 1 Status:", "\tACTIVE", "    Layer 2 Status:",
+            "\tTEI = 0, Ces = 1, SAPI = 0, State = MULTIPLE_FRAME_ESTABLISHED"])
+    if base == "show interfaces serial 0/3/0:23":
+        return "\r\n".join([
+            f"  Last input 00:00:{int(time.time() % 30):02d}, output never, output hang never",
+            "     3247 packets input, 12987 bytes, 0 no buffer",
+            "     3251 packets output, 12999 bytes, 0 underruns"])
     if base == "show voice call summary":
         return "\r\n".join([
             "PORT           CODEC     VAD VTSP STATE            VPM STATE",

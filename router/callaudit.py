@@ -12,8 +12,8 @@ which (`trunks`, from the circuit list in circuits.py), and which numbers live o
 
 IOS rules this follows (checked against a 2911 on 15.0(1)M4):
 - a destination-pattern matches the START of the dialed string unless it
-  ends in $; the peer with the most literal digits wins, then preference,
-  then a random pick;
+  ends in $; the peer with the most given digits wins ([1-9] counts as one,
+  a dot doesn't), then preference, then a random pick;
 - a peer whose T1 is down isn't considered at all;
 - analog and SCCP phones send one digit at a time, and the call leaves as
   soon as any fixed-length pattern is complete;
@@ -96,7 +96,7 @@ class Pattern:
                     else self.rx.match(digits))
 
     def rank(self):
-        return (-self.literals, -self.classes, self.timed)
+        return (-self.literals - self.classes, -self.literals, self.timed)
 
 
 def overlaps_longer(short, longer):
@@ -535,6 +535,11 @@ class Network:
         self.hosts[host] = sid
         return ("sys", sid)
 
+    def islands(self):
+        """Outside systems with numbers but no circuit or network peer to any
+        router: nothing to check until there is one."""
+        return [sid for sid, s in list(self.systems.items()) if s["numbers"] and not self.entries(sid)]
+
     # ----- following a call -----
     def call(self, node_id, source, digits, live=False):
         """A phone on a managed router dials."""
@@ -603,6 +608,8 @@ class _Call:
     def __init__(self, net, live, origin):
         self.net, self.live, self.origin = net, live, origin
         self.hops, self.seen, self.strip = [], [], None
+        self.path = []          # (router, digits, dial peer) at every choice
+        self.asleep = []        # (router, dial peer) that would win if its T1 came up
 
     def hop(self, node, text, peer=None):
         self.hops.append({"router": node.name, "node": node.id,
@@ -610,7 +617,8 @@ class _Call:
 
     def done(self, code, reason, node=None, end=None, **more):
         return {"code": code, "reason": reason, "at": node.id if node else None,
-                "end": end, "hops": list(self.hops), "strip": self.strip, **more}
+                "end": end, "hops": list(self.hops), "strip": self.strip,
+                "path": list(self.path), "asleep": list(self.asleep), **more}
 
     # ----- arriving -----
     def arrive_pots(self, node, port, called, calling):
@@ -668,7 +676,7 @@ class _Call:
             names = sorted({self.net.nodes[n].name for n, _ in ring})
             return self.done("loop", (f"loops between {' and '.join(names)}" if len(names) > 1
                                       else f"loops on {names[0]}")
-                             + " until every channel is busy", node)
+                             + " until every channel is busy", node, ring=[n for n, _ in ring])
         self.seen.append(here)
 
         peers = [q for q in node.peers if q["pattern"] and not q["shut"]]
@@ -700,7 +708,15 @@ class _Call:
                 return self.done("down", f"{self.net.t1(node, lost[0]['ports'][0])} on "
                                  f"{node.name} is down", node)
             self.hop(node, f"no dial peer matches {called}")
+            self.path.append((node.id, called, None))
             return self.done("nomatch", f"{node.name} has no dial peer for it", node, called=called)
+
+        best = min(q["pattern"].rank() for q in hits)
+        for q in down:
+            early = leg["mode"] == "digits" and any(q["pattern"].full(called[:i])
+                                                    for i in range(1, len(dialed)))
+            if early or (q["pattern"].match(called) and q["pattern"].rank() < best):
+                self.asleep.append((node.id, q))
 
         tiers = {}
         for q in hits:
@@ -709,19 +725,21 @@ class _Call:
         for key in sorted(tiers):
             tries = []
             for q in tiers[key]:
-                keep, seen = len(self.hops), list(self.seen)
+                keep, seen, path = len(self.hops), list(self.seen), len(self.path)
+                self.path.append((node.id, called, q))
                 r = self.leave(node, q, dialed, calling, leg)
                 if r["code"] == "ok" and dialed != called:
                     r = dict(r, code="cutoff", reason=f"{node.name} stops listening after "
                              f"{len(dialed)} digits (dial peer {q['tag']}, {q['pattern'].text})")
                 tries.append((q, r))
-                del self.hops[keep:]
+                del self.hops[keep:], self.path[path:]
                 self.seen = seen
             ends = {(r["code"], str(r["end"])) for _, r in tries}
             bad = [r for _, r in tries if r["code"] != "ok"]
             if len(ends) > 1 and bad and len(bad) < len(tries):
                 tags = ", ".join(str(q["tag"]) for q, _ in tries)
-                return dict(bad[0], code="random",
+                return dict(bad[0], code="random", node=node.id,
+                            losers=[q for q, r in tries if r["code"] != "ok"],
                             reason=f"{node.name} picks at random between dial peers {tags}, "
                                    f"and one of them fails: {bad[0]['reason']}")
             r = bad[0] if bad else tries[0][1]
@@ -831,6 +849,7 @@ TITLES = {
     "random": "Fails some of the time", "down": "Link or phone is down",
     "looprisk": "Unused numbers loop", "duplicate": "Same number twice",
     "hotline": "Hotline doesn't get through", "link": "T1 ends don't agree",
+    "asleep": "Breaks when a T1 comes up",
 }
 
 
@@ -882,7 +901,8 @@ def _link_checks(net):
                 issues.append((dev, f"{ends} are both the {sa[1]} side — one end needs "
                                "\"isdn protocol-emulate network\""))
             if sa[2] != sz[2]:
-                issues.append((dev, f"{ends} use different switch types ({sa[2]}, {sz[2]})"))
+                issues.append((dev, f"{ends} use different switch types ({sa[2]}, {sz[2]}); give both "
+                               f"the same, e.g. on {a.name}: interface Serial{port}, isdn switch-type {sz[2]}"))
             if sa[0] and sz[0] and sa[0] != sz[0]:
                 issues.append((dev, f"{ends} don't use the same timeslots"))
     return issues
@@ -893,20 +913,26 @@ def check(net, focus=None):
     groups = _groups(net)
     cells, issues, fails = {}, {}, []
     total = {"ok": 0, "down": 0, "warn": 0, "fail": 0}
+    islands = {("sys", s) for s in net.islands()}
 
-    def note(code, status, at, frm, to, reason, src, dst, hops):
-        key = (code, status, at, frm, to, reason)
-        i = issues.setdefault(key, {
+    def note(code, status, at, frm, to, reason, src, dst, hops, count=1, **more):
+        """One entry per cause, however many places it hits."""
+        i = issues.setdefault((code, status, at, reason), {
             "code": code, "title": TITLES[code], "status": status, "at": at, "reason": reason,
-            "from": net.place_name(frm) if frm else None, "to": net.place_name(to) if to else None,
-            "src": set(), "dst": set(), "hops": hops, "count": 0})
+            "from": {}, "to": {}, "src": set(), "dst": set(), "hops": hops, "count": 0, **more})
+        if frm:
+            i["from"][net.place_name(frm)] = 1
+        if to:
+            i["to"][net.place_name(to)] = 1
         i["src"].update(src)
         i["dst"].update(dst)
-        return i
+        i["count"] += count
 
     for g in groups:
         for num, owners in net.owners.items():
             place = owners[0]
+            if place in islands:
+                continue
             srcs = g["numbers"]
             if srcs is not None:
                 srcs = [s for s in srcs if s != num or g["place"] not in owners]
@@ -916,20 +942,33 @@ def check(net, focus=None):
                     continue
             elif place[0] == "sys" or (focus and num != focus):
                 continue                 # outside to outside isn't ours to check
-            r = net.judge(num, g["run"](num, False))
-            status = "ok" if r["code"] == "ok" else "warn" if r["code"] == "random" else "fail"
-            if status == "ok":
-                now = net.judge(num, g["run"](num, True))
-                if now["code"] != "ok":
-                    r, status = now, "down"
+            # what happens today counts; the same call with every T1 up tells
+            # "waits for a T1" from "wrong", and finds what a T1 would break
+            r = net.judge(num, g["run"](num, True))
+            status = {"ok": "ok", "random": "warn"}.get(r["code"], "fail")
+            if status == "fail" or r["asleep"]:
+                up = net.judge(num, g["run"](num, False))
+                if status == "fail" and up["code"] == "ok":
+                    status = "down"
+                elif r["code"] == "down":
+                    r = up
+                elif status == "ok" and up["code"] != "ok":
+                    dev, q = r["asleep"][0]
+                    node = net.nodes[dev]
+                    note("asleep", "warn", dev, None, None,
+                         f"these get through only while {net.t1(node, q['ports'][0])} on {node.name} "
+                         f"is down: once it's up, dial peer {q['tag']} ({q['pattern'].text}) takes them"
+                         + (". It looks meant for calls coming in, which is \"incoming called-number .\" "
+                            "instead of \"destination-pattern .\"" if q["pattern"].text == "." else ""),
+                         [], [num], up["hops"], len(srcs or [1]),
+                         inbound=q["tag"] if q["pattern"].text == "." and q["did"] else None)
             n = len(srcs) if srcs is not None else 1
             total[status] += n
             c = cells.setdefault((g["place"], place), {"ok": 0, "down": 0, "warn": 0, "fail": 0})
             c[status] += n
             if status != "ok":
-                i = note("down" if status == "down" else r["code"], status, r["at"], g["place"],
-                         place, r["reason"], srcs or [], [num], r["hops"])
-                i["count"] += n
+                note("down" if status == "down" else r["code"], status, r["at"], g["place"],
+                     place, r["reason"], srcs or [], [num], r["hops"], n)
                 if status != "down":
                     fails.append((num, place, r))
 
@@ -940,14 +979,14 @@ def check(net, focus=None):
                     r = net.call(n.id, dict(s, mode="block"), s["plar"])
                     if r["code"] != "ok":
                         note("hotline", "fail", r["at"], ("node", n.id), None, r["reason"],
-                             [s["number"]], [s["plar"]], r["hops"])["count"] += 1
+                             [s["number"]], [s["plar"]], r["hops"])
         for num, owners in net.owners.items():
             if len(owners) > 1:
                 note("duplicate", "warn", None, None, None, "is on "
                      + " and ".join(net.place_name(o) for o in owners)
-                     + "; each router rings its own", [], [num], [])["count"] += 1
+                     + "; each router rings its own, so give one of them another number", [], [num], [])
         for dev, text in _link_checks(net):
-            note("link", "warn", dev, None, None, text, [], [], [])["count"] += 1
+            note("link", "warn", dev, None, None, text, [], [], [])
         # numbers nobody has, next to ones somebody does: they should just
         # fail, not bounce between two routers and use up the T1
         blocks = {num[:-2]: o[0] for num, o in net.owners.items()
@@ -958,30 +997,41 @@ def check(net, focus=None):
                 if num in net.owners:
                     continue
                 for g in groups:
-                    r = g["run"](num, False)
+                    r = g["run"](num, True)
                     if r["code"] == "loop":
-                        i = note("looprisk", "warn", blocks[b][1], None, None,
-                                 r["reason"], [], [num], r["hops"])
-                        i["count"] += 1
+                        ring = r.get("ring") or [r["at"]]
+                        note("looprisk", "warn", blocks[b][1] if blocks[b][1] in ring else ring[0], None, None,
+                             r["reason"], [], [num], r["hops"])
     order = {"fail": 0, "warn": 1, "down": 2}
     out = sorted(issues.values(), key=lambda i: (order[i["status"]], -i["count"]))
     for i in out:
         i["src_text"], i["dst_text"] = ranges(i.pop("src")), ranges(i.pop("dst"))
+        i["from"], i["to"] = ", ".join(i["from"]), ", ".join(i["to"])
     return {"cells": cells, "issues": out, "summary": total, "fails": fails}
 
 
 # ---------------- suggested dial peers ----------------
 
-def _cover(nums, others, least):
+def _given(p):
+    return p.literals + p.classes
+
+
+def _cover(nums, others, least, beat=None):
     """The fewest patterns that catch every number in `nums` and none in
-    `others`, each keeping at least `least` literal digits."""
-    out = []
+    `others`, each giving at least `least` digits and more than the peer that
+    takes the number now (`beat`: number -> digits that one gives)."""
+    out, beat = [], beat or {}
+
+    def wins(text, mine):
+        n = _given(Pattern(text))
+        return all(n > beat.get(m, -1) for m in mine)
 
     def walk(prefix, size, mine):
         rest = size - len(prefix)
+        text = prefix + "." * rest
         clash = any(len(o) == size and o.startswith(prefix) for o in others)
-        if rest == 0 or (not clash and len(prefix) >= min(least, size)):
-            out.append(prefix + "." * rest)
+        if rest == 0 or (not clash and len(prefix) >= min(least, size) and wins(text, mine)):
+            out.append((text, mine))
             return
         for d in sorted({m[len(prefix)] for m in mine}):
             walk(prefix + d, size, [m for m in mine if m[len(prefix)] == d])
@@ -990,35 +1040,75 @@ def _cover(nums, others, least):
         if size < 4:
             # 0, 411: exactly those. Without the $ a 411 peer would also take
             # 4110-4119 when the number arrives in one piece (T1, SIP)
-            out.extend(n + "$" for n in sorted(mine))
+            out.extend((n + "$", [n]) for n in sorted(mine))
         else:
             walk("", size, mine)
+    # 4201, 4202, 4207 -> 420[127]; 26.., 29.. -> 2[69]..
+    merged = {}
+    for text, _ in out:
+        body = text.rstrip(".$")
+        merged.setdefault((body[:-1], text[len(body):]), []).append(body[-1:])
+    return [f"{pre}{ds[0] if len(ds) == 1 else '[' + _digits(ds) + ']'}{end}"
+            for (pre, end), ds in merged.items()]
+
+
+def _digits(ds):
+    """['0','1','2','7'] -> '0-27'"""
+    out = ""
+    for r in ranges(ds).split(", "):
+        a, _, b = r.partition("-")
+        out += a if not b else a + b if int(b) == int(a) + 1 else r
     return out
 
 
 def _next_hop(net, start, goal):
     """First step from router `start` towards `goal`, over the T1s and
-    network peers that already exist."""
-    def steps(nid):
+    network peers that already exist; around the ones that are down if there
+    is another way."""
+    def steps(nid, up):
+        node = net.nodes[nid]
         for (dev, port), b in sorted(net.links.items()):
-            if dev == nid:
-                yield (("sys", b[1]) if b[0] == "sys" else ("node", b[1])), {"port": port}
-        for q in net.nodes[nid].peers:
+            if dev != nid or up and (node.trunk_down(port) or b[0] == "port" and b[1] in net.nodes
+                                     and net.nodes[b[1]].trunk_down(b[2])):
+                continue
+            yield (("sys", b[1]) if b[0] == "sys" else ("node", b[1])), ("port", port, None)
+        for q in node.peers:
             if q["kind"] == "voip" and q["target"] and not q["shut"] and not q["ep"]:
-                w = net.resolve(net.nodes[nid], q["target"])
+                w = net.resolve(node, q["target"])
                 if w and w != ("self",):
-                    yield w, {"target": q["target"], "proto": q["proto"]}
-    todo, seen = deque([(("node", start), None)]), {("node", start)}
-    while todo:
-        here, first = todo.popleft()
-        if here == goal:
-            return first
-        if here[0] == "sys" or here[1] not in net.nodes:
-            continue
-        for there, how in steps(here[1]):
-            if there not in seen:
-                seen.add(there)
-                todo.append((there, first or how))
+                    yield w, ("target", q["target"], q["proto"])
+    for up in (True, False):
+        todo, seen = deque([(("node", start), None)]), {("node", start)}
+        while todo:
+            here, first = todo.popleft()
+            if here == goal:
+                return first
+            if here[0] == "sys" or here[1] not in net.nodes:
+                continue
+            for there, how in steps(here[1], up):
+                if there not in seen:
+                    seen.add(there)
+                    todo.append((there, first or (there, how)))
+    return None
+
+
+def _wrong_turn(net, num, place, r):
+    """Where a call for `num` first leaves the way to `place`:
+    -> (router, next place, how to get there, the peer that took it) or None"""
+    for dev, digits, q in r["path"]:
+        if ("node", dev) == place or digits != num:
+            return None
+        step = _next_hop(net, dev, place)
+        if not step:
+            return None
+        there, node = None, net.nodes[dev]
+        if q and q["ports"]:
+            link = next((net.links[(dev, p)] for p in q["ports"] if (dev, p) in net.links), None)
+            there = link and (("sys", link[1]) if link[0] == "sys" else ("node", link[1]))
+        elif q and q["target"]:
+            there = net.resolve(node, q["target"])
+        if there != step[0]:
+            return (dev, *step, q)
     return None
 
 
@@ -1029,7 +1119,7 @@ def _free_tag(node):
 
 def _fixes_once(net, result):
     """One round of commands: {device: [commands]}, plus cautions."""
-    fixes, cautions, routes, short = {}, [], {}, {}
+    fixes, cautions, routes, short, taken = {}, [], {}, {}, {}
     done = set()
     for num, place, r in result["fails"]:
         if r["strip"] and r["code"] in ("nomatch", "mangled", "wrong"):
@@ -1038,8 +1128,13 @@ def _fixes_once(net, result):
                 done.add((dev, tag))
                 fixes.setdefault(dev, []).append([f"dial-peer voice {tag} pots",
                                                   " forward-digits all", "exit"])
-        elif r["code"] == "nomatch" and r.get("called") == num:
-            routes.setdefault((r["at"], place), set()).add(num)
+        elif r["code"] == "random":
+            # equal patterns, some of them wrong: those become the fallback
+            for q in r["losers"]:
+                if (r["node"], q["tag"]) not in done:
+                    done.add((r["node"], q["tag"]))
+                    fixes.setdefault(r["node"], []).append(
+                        [f"dial-peer voice {q['tag']} {q['kind']}", f" preference {q['pref'] + 1}", "exit"])
         elif r["code"] == "nodid" and (r["at"], r["port"]) not in done:
             done.add((r["at"], r["port"]))
             fixes.setdefault(r["at"], []).append(
@@ -1047,40 +1142,71 @@ def _fixes_once(net, result):
                 if r["peer"] else
                 ["dial-peer voice {tag} pots", " description calls in from T1 " + r["port"],
                  " incoming called-number .", " direct-inward-dial", f" port {r['port']}", "exit"])
-    for (dev, place), nums in sorted(routes.items()):
-        node, how = net.nodes[dev], _next_hop(net, dev, place)
-        if place == ("node", dev) or not how:
-            continue
+        elif r["code"] in ("nomatch", "wrong", "loop", "unlinked", "down"):
+            turn = _wrong_turn(net, num, place, r)
+            if turn:
+                dev, there, how, q = turn
+                routes.setdefault((dev, there, how), {})[num] = _given(q["pattern"]) if q else -1
+                if q:
+                    taken.setdefault((dev, there), {}).setdefault(q["tag"], (q, set()))[1].add(num)
+    gone = {("sys", s) for s in net.islands()}
+    owned = {n: o for n, o in net.owners.items() if o[0] not in gone}
+    for (dev, there, how), beat in sorted(routes.items(), key=str):
+        node = net.nodes[dev]
         nosip = next((f" {w}" for w in ("no sip-register", "no register e164")
                       if re.search(rf"^ {w}", node.raw, re.M)), None)
-        others = [n for n, o in net.owners.items() if place not in o and ("node", dev) not in o]
-        for pat in _cover(nums, others, 2 if place[0] == "node" else 1):
-            cmd = [f"dial-peer voice {{tag}} {'pots' if 'port' in how else 'voip'}",
-                   f" description to {net.place_name(place)} (call audit)",
+        # numbers that go another way from here; the router's own have a
+        # longer match anyway
+        others = [n for n, o in owned.items() if n not in beat and ("node", dev) not in o
+                  and (_next_hop(net, dev, o[0]) or [None])[0] != there]
+        # 7.......... is how somebody gets an outside line: 72.. next to it
+        # would swallow 7-219-..., so stay as close to the real numbers as
+        # possible there, and end in $ so only a 4-digit call matches
+        longer = [q for q in node.peers if q["pattern"] and not q["shut"] and not q["ep"]]
+        long = {n: [q for q in longer if overlaps_longer(Pattern(n), q["pattern"])] for n in beat}
+        tight = [n for n in beat if any(_given(q["pattern"]) for q in long[n])]
+        wide = [n for n in beat if n not in tight]
+        least = 2 if there[0] == "node" else 1
+        pats = _cover(wide, others + tight, least, beat) + _cover(tight, others + wide, 3, beat)
+        for pat in pats:
+            hurt = [q for q in longer if overlaps_longer(Pattern(pat), q["pattern"])]
+            pat += "$" if hurt and not pat.endswith("$") else ""
+            cmd = [f"dial-peer voice {{tag}} {'pots' if how[0] == 'port' else 'voip'}",
+                   f" description to {net.place_name(there)} (call audit)",
                    f" destination-pattern {pat}"]
-            if "port" in how:
-                cmd += [f" port {how['port']}", " forward-digits all"] + ([nosip] if nosip else [])
+            if how[0] == "port":
+                cmd += [f" port {how[1]}", " forward-digits all"] + ([nosip] if nosip else [])
             else:
-                cmd += ([" session protocol sipv2"] if how["proto"] == "sip" else []) + [
-                    f" session target {how['target']}", " dtmf-relay rtp-nte", " codec g711ulaw",
-                    " no vad"]
+                cmd += ([" session protocol sipv2"] if how[2] == "sip" else []) + [
+                    f" session target {how[1]}", " dtmf-relay rtp-nte", " codec g711ulaw", " no vad"]
             fixes.setdefault(dev, []).append(cmd + ["exit"])
-            hurt = [q for q in node.peers if q["pattern"] and not q["shut"] and not q["ep"]
-                    and overlaps_longer(Pattern(pat), q["pattern"])]
-            if hurt and any(x["mode"] == "digits" for x in node.sources):
-                short.setdefault(dev, []).append((pat, [q["tag"] for q in hurt]))
-    for dev, hits in short.items():
-        starts = ", ".join(p.rstrip(".$") for p, _ in hits)
-        tags = ", ".join(str(t) for t in sorted({t for _, h in hits for t in h}))
-        cautions.append(f"{net.nodes[dev].name}: analog phones there would no longer be able to dial "
-                        f"longer numbers starting with {starts} (dial peers {tags} take those now)")
+            if any(x["mode"] == "digits" for x in node.sources):
+                for q in hurt:
+                    short.setdefault((dev, q["tag"]), (q, []))[1].append(pat.rstrip(".$"))
+    for (dev, tag), (q, starts) in sorted(short.items()):
+        cautions.append(f"{net.nodes[dev].name}: an analog phone there sends each digit as it is dialed, so "
+                        f"longer numbers for dial peer {tag} ({q['pattern'].text}"
+                        + (f", \"{q['desc']}\"" if q["desc"] else "")
+                        + f") would be cut short when they start with {', '.join(starts)}")
+    for (dev, there), peers in taken.items():
+        for tag, (q, nums) in sorted(peers.items(), key=str):
+            cautions.append(f"{net.nodes[dev].name}: {ranges(nums)} would go to {net.place_name(there)}. "
+                            f"Until now dial peer {tag} ({q['pattern'].text}"
+                            + (f", \"{q['desc']}\"" if q["desc"] else "") + ") took them")
     if not fixes:                       # the routes are right: now stop the loops
         for i in result["issues"]:
+            if i["code"] == "asleep" and i.get("inbound"):
+                dev, tag = i["at"], i["inbound"]
+                fixes.setdefault(dev, []).append([f"dial-peer voice {tag} pots", " no destination-pattern .",
+                                                  " incoming called-number .", "exit"])
             if i["code"] != "looprisk" or not i["at"]:
                 continue
             node = net.nodes[i["at"]]
             for pre in sorted({n[:-2] for n in parse_numbers(i["dst_text"])}):
                 pat = pre + ".."
+                if any(n.startswith(pre) and len(n) == len(pat) and ("node", node.id) not in o
+                       for n, o in owned.items()):
+                    continue            # shared with another router: would block that one's
                 if (node.id, pat) in done or any(q["pattern"] and q["pattern"].text == pat
                                                  for q in node.peers):
                     continue
@@ -1094,17 +1220,24 @@ def _fixes_once(net, result):
 def apply_text(raw, commands):
     """The running-config as it would read after these dial-peer commands."""
     lines = raw.replace("\r", "").split("\n")
+    single = ("preference", "destination-pattern", "forward-digits")    # one each: the new one replaces it
     for c in commands:
         if c.strip() == "exit" or c.startswith("no "):
             continue
         if not c.startswith(" "):
-            head = c
-            if head not in lines:
-                lines += [head]
-            at = lines.index(head) + 1
+            if c not in lines:
+                lines.append(c)
+            top = at = lines.index(c) + 1
             while at < len(lines) and lines[at].startswith(" "):
                 at += 1
-        else:
+            continue
+        words = c.split()
+        off = words[0] == "no" and words[1] in single
+        word = words[1] if off else words[0]
+        if word in single:
+            keep = [l for l in lines[top:at] if l.split()[:1] != [word]]
+            lines[top:at], at = keep, top + len(keep)
+        if not off:
             lines.insert(at, c)
             at += 1
     return "\n".join(lines).rstrip("\n") + "\n"
@@ -1161,6 +1294,8 @@ def report(net, focus=None):
         return [{"from": places.index(a), "to": places.index(b), **c}
                 for (a, b), c in r["cells"].items()]
     return {
+        "islands": [{"name": net.systems[s]["name"], "numbers": len(net.systems[s]["numbers"])}
+                    for s in net.islands()],
         "summary": res["summary"], "cells": cells(res), "issues": res["issues"],
         "places": [{"kind": k, "id": i, "name": net.place_name((k, i)), "numbers": count[(k, i)],
                     "list": ranges([n for n, o in net.owners.items() if (k, i) in o]),

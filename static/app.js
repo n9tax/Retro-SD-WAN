@@ -86,8 +86,13 @@ async function loadDevices() {
   DEVICES = d.devices;
   if (!DEVICE || !DEVICES.some((x) => x.id === DEVICE))
     DEVICE = DEVICES.length ? DEVICES[0].id : null;
-  $("#device-select").innerHTML = DEVICES.map((x) =>
-    `<option value="${esc(x.id)}" ${x.id === DEVICE ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+  const list = DEVICES.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("");
+  const sel = $("#device-select");
+  if (sel.dataset.list !== list) {             // redrawing would close it under someone's mouse
+    sel.innerHTML = list;
+    sel.dataset.list = list;
+  }
+  sel.value = DEVICE;
   showAvatar(d.user);
   applyRoleTabs();
 }
@@ -106,7 +111,7 @@ function applyRoleTabs() {
   // NVRAM/refresh are Cisco concepts; the controller has neither
   const cisco = role !== "unifi";
   $("#btn-refresh").disabled = !cisco || role === "tc";
-  $("#btn-save").disabled = !cisco;
+  $("#btn-save").disabled = !cisco || $("#btn-save").textContent === "working…";
   $("#btn-save").title = role === "tc" ? "HiPer ARC save all + NMC save to NVRAM"
     : cisco ? "write memory" : "the UniFi controller persists its own config";
 }
@@ -168,8 +173,9 @@ $("#btn-refresh").addEventListener("click", (e) =>
 
 $("#btn-save").addEventListener("click", (e) =>
   busy(e.target, async () => {
-    await api("/api/save", { body: {} });
-    toast("configuration saved to NVRAM");
+    if (deviceRole() === "tc") toast("saving… the chassis takes about a minute");
+    const r = await api("/api/save", { body: {} });
+    toast(r.ok ? "configuration saved to NVRAM" : "NOT saved: " + (r.error || "the device refused"), !r.ok);
   })
 );
 
@@ -2623,6 +2629,7 @@ $("#ospf-status-btn").addEventListener("click", (e) =>
 
 // ---------- devices settings ----------
 let DEV_EDIT = [];
+let DEV_KNOWN = [];         // the devices that existed when this page read the list
 function devRow(d, i) {
   const div = document.createElement("div");
   div.className = "alloc";
@@ -2691,6 +2698,7 @@ function renderDevices() {
 async function loadSettings() {
   const s = await api("/api/settings");
   DEV_EDIT = JSON.parse(JSON.stringify(s.devices));
+  DEV_KNOWN = DEV_EDIT.map((d) => d.id);
   renderDevices();
   const m = s.monitoring || {};
   $("#mon-bg").checked = m.background !== false;
@@ -2729,7 +2737,8 @@ async function saveDevices() {
   for (const d of DEV_EDIT)
     if (!d.id) d.id = (d.name || "device").toLowerCase().replace(/[^a-z0-9]+/g, "-")
       + "-" + Math.random().toString(36).slice(2, 6);
-  await api("/api/settings", { body: { devices: DEV_EDIT } });
+  await api("/api/settings", { body: { devices: DEV_EDIT, known: DEV_KNOWN } });
+  DEV_KNOWN = DEV_EDIT.map((d) => d.id);
 }
 $("#dev-add").addEventListener("click", () => {
   DEV_EDIT.push({ id: "", name: "new device", role: "router", transport: "ssh",
@@ -3258,7 +3267,7 @@ $("#dns-test-go").addEventListener("click", (e) =>
 
 
 // ---------- USR / 3Com Total Control ----------
-let TC_MODEMS = [], TC_SEL = null, TC_BUSY = false;
+let TC_MODEMS = [], TC_SEL = null, TC_BUSY = false, TC_READING = false, TC_LAST = 0;
 const kbps = (b) => b ? (b >= 1000 ? (b / 1000).toFixed(b % 1000 ? 1 : 0) + "k" : b) : "";
 
 async function loadTcChassis() {
@@ -3299,10 +3308,11 @@ async function loadTcChassis() {
 }
 
 function tcModemTile(m, i) {
-  const who = m.user || m.calling || "";
+  const idle = m.state === "idle";           // the NMC keeps the last call's numbers
+  const who = idle ? "" : m.user || m.calling || "";
   const speed = m.rx_bps ? `${kbps(m.rx_bps)}/${kbps(m.tx_bps)}` : "";
   const title = [`slot ${m.slot} modem ${m.channel}: ${m.status}`,
-    m.user && "user " + m.user, m.calling && "from " + m.calling,
+    m.user && "user " + m.user, m.calling && (idle ? "last call from " : "from ") + m.calling,
     m.dialed && "dialed " + m.dialed, speed && speed + " bps",
     m.modulation, m.duration, m.last_disconnect && "last drop: " + m.last_disconnect]
     .filter(Boolean).join("\n");
@@ -3316,12 +3326,14 @@ function tcModemTile(m, i) {
 async function loadTcModems() {
   if (TC_BUSY) return;
   TC_BUSY = true;
+  TC_LAST = Date.now();
   let d;
   try { d = await api("/api/tc/modems"); } finally { TC_BUSY = false; }
   TC_MODEMS = d.modems || [];
   const online = TC_MODEMS.filter((m) => m.state === "online").length;
-  $("#tc-mdm-sum").textContent = TC_MODEMS.length
-    ? `${online} online / ${TC_MODEMS.length} modems` : "";
+  TC_READING = TC_MODEMS.length < d.total || (!TC_MODEMS.length && !d.nmc_error);
+  $("#tc-mdm-sum").textContent = TC_READING ? `reading the modems… ${TC_MODEMS.length}${d.total ? " of " + d.total : ""}`
+    : TC_MODEMS.length ? `${online} online / ${TC_MODEMS.length} modems` : "";
   const slots = [...new Set(TC_MODEMS.map((m) => m.slot))];
   $("#tc-modems").innerHTML = slots.map((s) => `
     <div class="tc-mdm-row"><div class="lab hint">slot ${s}</div>
@@ -3357,7 +3369,7 @@ $("#tc-mdm-reset").addEventListener("click", (e) => busy(e.target, async () => {
   if (!confirm(`Software-reset DSP channel slot ${m.slot} modem ${m.channel}?\n\n` +
                `Drops any call on it. Only this one channel is reset.`)) return;
   await api("/api/tc/modem", { body: { action: "reset", slot: m.slot, channel: m.channel } });
-  toast("modem reset sent");
+  toast("modem reset");
   setTimeout(() => loadTcModems().catch(() => {}), 3000);
 }));
 
@@ -3378,8 +3390,8 @@ function renderTcSpans(spans) {
     const action = { soft: "soft_busy", hard: "hard_busy", in: "in_service" }[(choice || "").trim().toLowerCase()];
     if (!action) return;
     busy(el, async () => {
-      await api("/api/tc/timeslot", { body: { span_entity: Number(el.dataset.span), ts: Number(el.dataset.ts), action } });
-      toast(`timeslot ${el.dataset.ts}: ${action.replace("_", " ")}`);
+      const r = await api("/api/tc/timeslot", { body: { span_entity: Number(el.dataset.span), ts: Number(el.dataset.ts), action } });
+      toast(`timeslot ${el.dataset.ts}: ${r.note || action.replace("_", " ")}`, !!r.note);
       setTimeout(() => loadTcModems().catch(() => {}), 2000);
     });
   }));
@@ -3390,7 +3402,7 @@ function renderTcConnections(conns, modems) {
   $("#tcu-conn tbody").innerHTML = conns.map((c) => {
     const m = mdm[`${c.slot}/${c.mod}`];
     return `<tr><td class="mono">${esc(c.ifname)}</td><td>${esc(c.user || "—")}</td>
-      <td>${esc(c.type || "")}</td><td>${esc(c.dll || "")}</td><td>${esc(c.start)}</td>
+      <td>${esc(c.type || "")}</td><td>${c.dll === "INVALID" ? "not signed in yet" : esc(c.dll || "")}</td><td>${esc(c.start)}</td>
       <td class="mono">${m?.rx_bps ? `${kbps(m.rx_bps)}/${kbps(m.tx_bps)} ${esc(m.modulation || "")}` : ""}</td>
       <td>${c.user ? `<button class="small danger" data-tcdisc="${esc(c.user)}">disconnect</button>` : ""}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="hint">nobody dialed in</td></tr>`;
@@ -3409,9 +3421,10 @@ async function loadTc() {
 $("#tc-refresh").addEventListener("click", (e) => busy(e.target, loadTc));
 setInterval(() => {
   if (!document.hidden && deviceRole() === "tc" && $("#tc-auto").checked
-      && $("#tab-tc").classList.contains("active"))
+      && $("#tab-tc").classList.contains("active")
+      && Date.now() - TC_LAST > (TC_READING ? 1500 : 4500))
     loadTcModems().catch(() => {});
-}, 10000);
+}, 1000);
 
 // ----- Dial-in tab -----
 function tcuResult(sel, r) {
@@ -3427,11 +3440,11 @@ async function loadTcUsers() {
   $("#tcu-count").textContent = u.users.length + " user(s)";
   $("#tcu-users tbody").innerHTML = u.users.map((x) => `<tr>
     <td class="mono">${esc(x.name)}</td><td>${esc(x.types.join(", ").toLowerCase())}</td>
-    <td>${esc(x.network_service)}</td>
-    <td class="${x.status === "ACTIVE" ? "ok" : "hint"}">${esc(x.status.toLowerCase())}</td>
+    <td>${esc(x.network_service || x.login_service)}</td>
+    <td class="${x.disabled ? "err" : x.status === "ACTIVE" ? "ok" : "hint"}">${x.disabled ? "disabled" : x.status === "ACTIVE" ? "connected" : "enabled"}</td>
     <td>${x.name === "default" ? "" : `
       <button class="small" data-tcpw="${esc(x.name)}">password</button>
-      <button class="small" data-tctoggle="${esc(x.name)}" data-on="${x.status === "ACTIVE"}">${x.status === "ACTIVE" ? "disable" : "enable"}</button>
+      <button class="small" data-tctoggle="${esc(x.name)}" data-on="${!x.disabled}">${x.disabled ? "enable" : "disable"}</button>
       ${x.name === "adm" ? "" : `<button class="small danger" data-tcdel="${esc(x.name)}">delete</button>`}`}</td>
   </tr>`).join("") || `<tr><td colspan="5" class="hint">no users</td></tr>`;
   const act = async (b, body) => busy(b, async () => {
@@ -3451,9 +3464,20 @@ async function loadTcUsers() {
   }));
   const p = u.pools;
   $("#tcu-pools").innerHTML = p.columns.length
-    ? `<table><thead><tr>${p.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-       <tbody>${p.rows.map((r) => `<tr>${r.map((c) => `<td class="mono">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
+    ? `<table><thead><tr>${p.columns.map((c) => `<th>${esc(c)}</th>`).join("")}<th></th></tr></thead>
+       <tbody>${p.rows.map((r) => `<tr>${r.map((c) => `<td class="mono">${esc(c)}</td>`).join("")}
+         <td><button class="small danger" data-tcpdel="${esc(r[0])}">delete</button></td></tr>`).join("")}</tbody></table>`
     : `<pre class="mono-block">${esc(p.raw || "no pools")}</pre>`;
+  $$("#tcu-pools [data-tcpdel]").forEach((b) => b.addEventListener("click", () => {
+    const name = b.dataset.tcpdel;
+    if (!confirm(`Delete the address pool ${name}? Callers who get their address from it can't connect without another one.`)) return;
+    busy(b, async () => {
+      const r = await api("/api/tc/pools", { body: { action: "delete", name } });
+      tcuResult("#tcp-out", r);
+      toast(r.ok ? "pool deleted" : "failed", !r.ok);
+      await loadTcUsers();
+    });
+  }));
   $("#tcu-sessions").innerHTML = u.sessions.map((s) =>
     `<span class="tag mono">${esc(s.name)} · ${esc(s.conn_type)} ${esc(s.prot_type)}</span>`).join(" ") || "none";
 }

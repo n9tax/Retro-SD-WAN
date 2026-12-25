@@ -11,9 +11,8 @@ Two management planes, matching how the chassis is actually built:
   SNMPv1. NmcClient shells out to net-snmp (snmpwalk/snmpget/snmpset).
 
 Formats here come from the 4.1/4.5 HiPer ARC references, real output
-quoted on the usr-tc mailing list, and the NMC 8.7.3 MIB set. They have
-NOT yet been checked against this particular chassis — verify on first
-contact, the same way the trunk-timeslot parser was corrected.
+quoted on the usr-tc mailing list, and the NMC 8.7.3 MIB set, corrected
+against a real chassis (ARC 5.3.3, HiPer NMC, three HiPer DSPs).
 """
 import re
 import subprocess
@@ -313,29 +312,29 @@ def parse_sessions(text):
     return rows
 
 
-_USER_RE = re.compile(
-    r"^(\S+)\s+(\S+)(?:\s+\(D\))?\s+(\S+)(?:\s+\(D\))?\s+"
-    r"(ACTIVE|INACTIVE|ENABLED|DISABLED)\s+(\S+)\s*$", re.I)
-
-
 def parse_users(text):
     """`list users` -> [{name, login_service, network_service, status, types}]
 
-    The Type column spills onto continuation lines (LOGIN / DIALOUT /
-    MANAGE stacked under one user).
+    Either service can be blank and "(D)" (the default) can follow it, so the
+    fields are cut where the heading says they start. The Type column spills
+    onto continuation lines (LOGIN / MANAGE stacked under one user). Status:
+    ACTIVE = signed in now, INACTIVE = enabled, DISABLE = can't sign in.
     """
-    rows = []
+    rows, cut = [], None
     for line in (text or "").splitlines():
-        if not line.strip() or line.strip() in ("USERS",):
+        if line.startswith("User Name"):
+            cut = [m.start() for m in re.finditer(r"User Name|Service|Status|Type", line)]
             continue
-        m = _USER_RE.match(line)
-        if m and m.group(1) not in ("User",):
-            rows.append({"name": m.group(1), "login_service": m.group(2),
-                         "network_service": m.group(3),
-                         "status": m.group(4).upper(),
-                         "types": [m.group(5).upper()]})
-        elif rows and re.match(r"^\s{20,}([A-Z_]+)\s*$", line):
-            rows[-1]["types"].append(line.strip().upper())
+        if not line.strip() or not cut or len(cut) != 5:
+            continue
+        f = [line[i:j].replace("(D)", "").strip()
+             for i, j in zip(cut, cut[1:] + [None])]
+        if not line[0].isspace():
+            rows.append({"name": f[0], "login_service": f[1], "network_service": f[2],
+                         "status": f[3].upper(), "disabled": f[3].upper().startswith("DISABLE"),
+                         "types": [f[4].upper()] if f[4] else []})
+        elif rows and re.fullmatch(r"\s+[A-Z_]+\s*", line):
+            rows[-1]["types"].append(line.strip())
     return rows
 
 
@@ -401,10 +400,14 @@ def parse_table(text):
         return {"columns": [], "rows": [], "raw": text}
     cols = re.split(r"\s{2,}", lines[hdr_i].strip())
     rows = []
+    words = lines[hdr_i].split()
     for l in lines[hdr_i + 1:]:
         if set(l.strip()) <= set("-= "):
             continue
-        rows.append(re.split(r"\s{2,}", l.strip()))
+        # headings can sit one space apart ("Size InUse State")
+        if len(l.split()) == len(words):
+            cols = words
+        rows.append(l.split() if cols is words else re.split(r"\s{2,}", l.strip()))
     return {"columns": cols, "rows": rows, "raw": text}
 
 
@@ -626,6 +629,7 @@ class NmcClient:
 FRIENDLY_MODULES = {
     3: "Network Management Card", 28: "Network Management Card",
     50: "HiPer NMC", 66: "HiPer NMC II",
+    46: "HiPer DSP (24 ch)", 47: "HiPer DSP (30 ch)", 48: "HiPer ARC",
     51: "HiPer DSP (24 ch)", 52: "HiPer DSP (30 ch)", 64: "HiPer DSP",
     53: "HiPer ARC", 63: "HiPer ARC",
     2105: "HiPer DSP T1 NIC", 2106: "HiPer DSP E1 NIC (120Ω)",
@@ -645,6 +649,14 @@ def _module_name(type_oid):
         if raw:
             return _pretty(raw)
     return None
+
+
+SENSORS = {f"{E}.1.6.4.2": "temperature", f"{E}.1.6.4.3": "fans"}
+
+
+def _sensor_name(v, i):
+    """The sensor column holds a type OID, not a name."""
+    return SENSORS.get(str(v or "").lstrip("."), f"sensor {i}")
 
 
 def _pretty(mibname):
@@ -696,8 +708,7 @@ def inventory(nmc):
     sensors = nmc.walk(OID["env_sensor"])
     for i, st in sorted(nmc.walk(OID["env_status"]).items()):
         env.append({"index": _num(i),
-                    "sensor": sensors.get(i) or ("fan" if i == "1" else
-                                                 "NMC temperature"),
+                    "sensor": _sensor_name(sensors.get(i), i),
                     "status": M.ENV_STATUS.get(_num(st), str(st))})
     scal = nmc.get([OID["chassis_descr"], OID["chassis_display"],
                     OID["nmc_status"], OID["nmc_temp"], OID["nmc_swver"]])
@@ -715,95 +726,262 @@ def inventory(nmc):
 
 
 def _rate(v):
-    name = M.LINK_RATE.get(_num(v))
-    if not name:
-        return None
-    m = re.match(r"bps(\d+)(K?)", name)
-    if not m:
-        return name
-    n = int(m.group(1)) * (1000 if m.group(2) else 1)
-    return n
+    m = re.match(r"bps(\d+)(K?)", M.LINK_RATE.get(_num(v)) or "")
+    return int(m.group(1)) * (1000 if m.group(2) else 1) if m else None
 
 
-def modems(nmc):
-    """Every modem channel's live state, keyed off the NMC's mdmCsTable."""
-    cols = {}
-    for key in ("mdm_status", "mdm_dnis", "mdm_ani", "mdm_disc", "mdm_tx",
-                "mdm_rx", "mdm_mod", "mdm_user", "mdm_dur", "mdm_span",
-                "mdm_bchan"):
-        cols[key] = nmc.walk(OID[key])
-    out = []
-    for idx, st in cols["mdm_status"].items():
-        ei = _num(idx)
-        if ei is None:
-            continue
-        slot, chan = divmod(ei, 1000)
-        status = M.MODEM_STATUS.get(_num(st), str(st))
-        g = lambda k: cols[k].get(idx)
-        out.append({
-            "entity": ei, "slot": slot, "channel": chan,
-            "status": status,
-            "state": ("online" if status in ONLINE else
-                      "busy" if status in TRANSIENT else
-                      "idle" if status == "idle" else
-                      "out" if status in ("lineBusiedOut", "modemDisabled")
-                      else "fault" if status in ("failed", "notResponding")
-                      else "other"),
-            "user": g("mdm_user") or None,
-            "calling": g("mdm_ani") or None,
-            "dialed": g("mdm_dnis") or None,
-            "rx_bps": _rate(g("mdm_rx")), "tx_bps": _rate(g("mdm_tx")),
-            "modulation": M.MODULATION.get(_num(g("mdm_mod"))),
-            "duration": g("mdm_dur") or None,
-            "last_disconnect": M.DISCONNECT_REASON.get(_num(g("mdm_disc"))),
-            "span": _num(g("mdm_span")), "bchannel": _num(g("mdm_bchan")),
-        })
-    out.sort(key=lambda m: (m["slot"], m["channel"]))
-    return out
+MODEM_COLS = ("mdm_status", "mdm_dnis", "mdm_ani", "mdm_disc", "mdm_tx", "mdm_rx",
+              "mdm_mod", "mdm_user", "mdm_dur", "mdm_span", "mdm_bchan")
 
 
-def timeslots(nmc):
-    """HiPer DSP DS0 states, grouped by span entity."""
-    status = nmc.walk(OID["ds0_status"])
-    chan = nmc.walk(OID["ds0_chan"])
-    spans = {}
-    for idx, st in status.items():
-        p = idx.split(".")
-        if len(p) != 2:
-            continue
-        span, ts = int(p[0]), int(p[1])
-        name = M.DS0_STATUS.get(_num(st), str(st))
-        spans.setdefault(span, []).append({
-            "ts": ts, "status": name, "modem_channel": _num(chan.get(idx)),
-            "busy": name in ("connectedIn", "connectedOut", "dialingIn",
-                             "dialingOut"),
+def modem_row(ei, v):
+    """One modem's NMC values ({column: value}) -> what the page shows."""
+    status = M.MODEM_STATUS.get(_num(v.get("mdm_status")), str(v.get("mdm_status")))
+    online = status in ONLINE
+    slot, chan = divmod(ei, 1000)
+    return {
+        "entity": ei, "slot": slot, "channel": chan, "status": status,
+        "state": ("online" if online else
+                  "busy" if status in TRANSIENT else
+                  "idle" if status == "idle" else
+                  "out" if status in ("lineBusiedOut", "modemDisabled")
+                  else "fault" if status in ("failed", "notResponding")
+                  else "other"),
+        "user": v.get("mdm_user") or None,
+        "calling": v.get("mdm_ani") or None,
+        "dialed": v.get("mdm_dnis") or None,
+        "rx_bps": _rate(v.get("mdm_rx")), "tx_bps": _rate(v.get("mdm_tx")),
+        "modulation": M.MODULATION.get(_num(v.get("mdm_mod"))) if online else None,
+        "duration": (str(v.get("mdm_dur") or "").strip() or None) if online else None,
+        "last_disconnect": M.DISCONNECT_REASON.get(_num(v.get("mdm_disc"))),
+        "span": _num(v.get("mdm_span")), "bchannel": _num(v.get("mdm_bchan")),
+    }
+
+
+def timeslot_row(ts, status, chan):
+    name = M.DS0_STATUS.get(_num(status), str(status))
+    chan = _num(chan)
+    return {"ts": ts, "status": name, "modem_channel": chan if chan and chan < 255 else None,
+            "busy": name in ("connectedIn", "connectedOut", "dialingIn", "dialingOut"),
             "out": name.startswith(("ds0OutOf", "ds0LclOutOf", "ds0Receiving")),
-            "dchan": name == "ds0IsDchan"})
-    return [{"span_entity": s, "slot": s // 1000,
-             "timeslots": sorted(v, key=lambda x: x["ts"])}
-            for s, v in sorted(spans.items())]
+            "dchan": name == "ds0IsDchan"}
+
+
+class ModemWatch:
+    """Reads modems and timeslots in the background while somebody looks.
+
+    The NMC asks the modem card about one modem at a time, about 0.1 s each
+    and never two at once, but all of a modem's fields come together. So: one
+    request per modem, and those in a call are read again in between.
+    """
+    KEEP = 40          # seconds without a look before it stops
+    HOT_EVERY = 3
+
+    def __init__(self, nmc):
+        self.nmc = nmc
+        self.lock = threading.Lock()
+        self.rows, self.slots = {}, {}         # entity -> row, (span, ts) -> row
+        self.ids, self.span_ids = [], []
+        self.read_at, self.hot = {}, set()
+        self.recheck = set()                   # (span, ts) to read again soon
+        self.unsure = set()                    # (span, ts) that answered "other" once
+        self.seen = 0
+        self.error = None
+        self.thread = None
+        self.paused = False                    # while the NMC saves: polling slows that down
+
+    def view(self, hot=()):
+        """What is known now. hot: entities to read first."""
+        with self.lock:
+            self.seen = time.time()
+            self.hot |= set(hot)
+            if not (self.thread and self.thread.is_alive()):
+                self.thread = threading.Thread(target=self._loop, daemon=True)
+                self.thread.start()
+            spans = {}
+            for (span, ts), r in sorted(self.slots.items()):
+                spans.setdefault(span, []).append(r)
+            return {"modems": [self.rows[k] for k in sorted(self.rows)],
+                    "spans": [{"span_entity": s, "slot": s // 1000, "timeslots": v}
+                              for s, v in spans.items()],
+                    "total": len(self.ids), "nmc_error": self.error}
+
+    def _loop(self):
+        while time.time() - self.seen < self.KEEP:
+            try:
+                self._sweep()
+                self.error = None
+            except TcError as e:
+                self.error = str(e)
+                time.sleep(5)
+            except Exception as e:             # a surprise must not end the readings
+                self.error = f"unexpected answer from the NMC: {e}"
+                time.sleep(5)
+
+    def _discover(self):
+        ids, spans = [], []
+        base = f"{E}.1.6.3."
+        for idx, v in self.nmc.walk(OID["ent_type"]).items():
+            ei, tail = _num(idx), str(v).lstrip(".")
+            kind = M.KNOWN_ENTITIES.get(_num(tail[len(base):]) if tail.startswith(base) else None, "")
+            if ei is None or not ei % 1000:
+                continue
+            if "Modem" in kind:
+                ids.append(ei)
+            elif "DS1" in kind:
+                spans.append(ei)
+        if not ids:
+            raise TcError("the NMC lists no modems")
+        with self.lock:
+            self.ids, self.span_ids = sorted(ids), sorted(spans)
+            self.rows = {k: v for k, v in self.rows.items() if k in ids}
+            self.slots = {k: v for k, v in self.slots.items() if k[0] in spans}
+
+    def _modem(self, ei):
+        got = self.nmc.get([f"{OID[c]}.{ei}" for c in MODEM_COLS])
+        v = {c: got.get(f"{OID[c]}.{ei}") for c in MODEM_COLS}
+        self.read_at[ei] = time.time()
+        if v["mdm_status"] is None:
+            return
+        row = modem_row(ei, v)
+        with self.lock:
+            old, self.rows[ei] = self.rows.get(ei), row
+            (self.hot.add if row["state"] in ("online", "busy") else self.hot.discard)(ei)
+            if old and old["state"] != row["state"]:       # its timeslot changed too
+                for r in (old, row):
+                    if r["span"] and r["bchannel"]:
+                        self.recheck.add((r["slot"] * 1000 + 24 + r["span"], r["bchannel"]))
+
+    def _timeslots(self, span, first):
+        """Four timeslots in one request."""
+        ts = range(first, first + 4)
+        got = self.nmc.get([f"{OID[c]}.{span}.{t}" for t in ts for c in ("ds0_status", "ds0_chan")])
+        with self.lock:
+            for t in ts:
+                st = got.get(f"{OID['ds0_status']}.{span}.{t}")
+                if st is None:
+                    continue
+                if _num(st) == 1 and (span, t) not in self.unsure:
+                    self.unsure.add((span, t))         # "other": it hasn't asked the card yet
+                    self.recheck.add((span, t))
+                    continue
+                self.unsure.discard((span, t))
+                row = self.slots[span, t] = timeslot_row(t, st, got.get(f"{OID['ds0_chan']}.{span}.{t}"))
+                if row["busy"] and row["modem_channel"]:   # a call: look at its modem now
+                    self.hot.add(span // 1000 * 1000 + row["modem_channel"])
+
+    def modem_changed(self, slot, channel):
+        with self.lock:
+            self.hot.add(slot * 1000 + channel)
+            self.read_at.pop(slot * 1000 + channel, None)
+
+    def timeslot_changed(self, span, ts):
+        with self.lock:
+            self.recheck.add((span, ts))
+
+    def _hot(self):
+        """What is in a call or was just touched, in between the round."""
+        while self.paused:
+            time.sleep(0.2)
+        with self.lock:
+            hot = sorted(self.hot)
+            again, self.recheck = self.recheck, set()
+        for ei in hot:
+            if ei in self.ids and time.time() - self.read_at.get(ei, 0) > self.HOT_EVERY:
+                self._modem(ei)
+        for span, first in {(s, (t - 1) // 4 * 4 + 1) for s, t in again}:
+            if span in self.span_ids:
+                self._timeslots(span, first)
+
+    def _watched(self):
+        return time.time() - self.seen < self.KEEP
+
+    def _sweep(self):
+        self._discover()
+        for ei in list(self.ids):
+            if not self._watched():
+                return
+            self._hot()
+            self._modem(ei)
+        for span in self.span_ids:
+            for first in range(1, 25, 4):
+                if not self._watched():
+                    return
+                self._hot()
+                self._timeslots(span, first)
 
 
 # ---------- NMC commands (each one SET PDU, Function + Force together) ----------
 
+CMD_CODE = {2: "unable", 6: "unrecognized command", 8: "slot empty",
+            12: "no response from the card", 20: "unsupported command",
+            22: "device disabled", 73: "software download pending"}
+
+
+def _command(nmc, cmd, index, varbinds, wait=10):
+    """SET, then wait for the outcome. The NMC says yes to the SET before the
+    card has done anything; the result stands 3 columns on, a code after it."""
+    table, col = OID[cmd].rsplit(".", 1) if index else OID[cmd][:-2].rsplit(".", 1)
+    result, code = (f"{table}.{int(col) + n}.{index or 0}" for n in (3, 4))
+    end = time.time() + wait
+    try:
+        nmc.set(varbinds)
+    except TcError:                            # it refuses while one is still running
+        if index or _num(nmc.get([result])[result]) != 3:
+            raise                              # a save under way is as good as ours
+    while True:
+        try:
+            got = nmc.get([result, code])
+        except TcError:                        # it goes quiet while it writes its flash
+            if time.time() > end:
+                raise
+            continue
+        r = M.CMD_RESULT.get(_num(got[result]), "unknown")
+        if r == "success":
+            return
+        if r not in ("inProgress", "none", "unknown") or time.time() > end:
+            why = CMD_CODE.get(_num(got[code]), "")
+            raise TcError(f"the card did not do it: {_words(r)}" + (f" ({why})" if why else ""))
+        time.sleep(0.5)
+
+
+def _words(camel):
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", camel.replace("unAble", "unable")).lower()
+
+
 def modem_reset(nmc, slot, channel):
     ei = int(slot) * 1000 + int(channel)
-    return nmc.set([(f"{OID['mdm_cmd']}.{ei}", "i", 2),      # softwareReset
-                    (f"{OID['mdm_force']}.{ei}", "i", 1)])   # force (live call)
+    _command(nmc, "mdm_cmd", ei, [(f"{OID['mdm_cmd']}.{ei}", "i", 2),      # softwareReset
+                                  (f"{OID['mdm_force']}.{ei}", "i", 1)])   # force (live call)
 
 
 DS0_ACTIONS = {"in_service": 4, "soft_busy": 5, "hard_busy": 6}
 
 
 def ds0_command(nmc, span_entity, ts, action):
+    """-> a note when the card said yes but nothing shows, else None."""
     if action not in DS0_ACTIONS:
         raise ValidationError(f"unknown timeslot action {action!r}")
     idx = f"{int(span_entity)}.{int(ts)}"
     vb = [(f"{OID['ds0_cmd']}.{idx}", "i", DS0_ACTIONS[action])]
     if action == "hard_busy":
         vb.append((f"{OID['ds0_force']}.{idx}", "i", 1))
-    return nmc.set(vb)
+    _command(nmc, "ds0_cmd", idx, vb)
+    oid, row = f"{OID['ds0_status']}.{idx}", None
+    for _ in range(6):
+        time.sleep(0.5)
+        row = timeslot_row(int(ts), nmc.get([oid])[oid], None)
+        if row["out"] == (action != "in_service"):
+            return None
+    if action == "soft_busy" and row["busy"]:
+        return "in a call now; it goes out of service when the call ends"
+    if action == "in_service":
+        return f"accepted, but the card still reports it as {_words(row['status'])}"
+    # A T1 set to NI-2 waits 120 s for the far end to answer (5ESS doesn't).
+    # Restoring it meanwhile "works", and then it goes out after all.
+    return ("accepted, but it can take 2 minutes to go out of service on this T1. "
+            "Wait until it shows before putting it back")
 
 
 def nmc_save(nmc):
-    return nmc.set([(OID["nmc_cmd"], "i", 2)])                # saveToNvram
+    _command(nmc, "nmc_cmd", None, [(OID["nmc_cmd"], "i", 2)], wait=120)     # saveToNvram takes 40-60 s

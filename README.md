@@ -157,7 +157,8 @@ Moving an existing setup: copy `config.json`, `data/directory.json` and `media/*
 3. Allow the new address in any management ACL and SNMP access list on the devices.
 
 Optional packages on the server: `tcpdump` (Capture tab), `tshark` (capture from a
-switch port over ERSPAN), `ffmpeg` (convert uploaded audio to `.au`).
+switch port over ERSPAN), `ffmpeg` (convert uploaded audio to `.au`),
+`snmp` (Total Control chassis).
 
 ## Deploying at a show (Raspberry Pi)
 
@@ -219,25 +220,51 @@ role (router, switch, UniFi, Total Control), and per-device transport —
 - **telnet**: any vty-reachable IP, for gear without ssh. Use serial to bootstrap a
   device, then give it a management IP and switch.
 
+## Total Control (dial-in modems)
+
+For a USR/3Com Total Control chassis with a HiPer ARC, HiPer DSP cards and a network
+management card (NMC). Add it on the **Devices** tab with the role *Total Control*: telnet
+to the ARC's address, plus the NMC's address and its read and write communities. The
+machine running the app needs the net-snmp tools (`sudo apt install snmp`).
+
+Pick the chassis in the dropdown at the top and two tabs appear:
+
+- **Chassis** — cards and their code versions, power, fans and temperature, and every modem
+  as a tile: who called, from which number, speed and modulation. The first look takes about
+  20 seconds to fill in (the NMC answers for one modem at a time); after that calls show
+  within seconds. Click a modem to hang up its call or reset just that modem. Click a T1
+  timeslot to busy it out, now or after the call ends, and to put it back.
+- **Dial-in** — who is connected (and a disconnect button), the user accounts and the
+  address pools callers get their IP address from. These changes are saved on the ARC
+  right away.
+
 ## Call audit
 
 The **Call Audit** tab answers "can everything call everything?". It reads every router,
 then follows a call from each phone to each number the way IOS would: which dial peer
 matches, which digits go out, what the router at the far end does with them. It places no
-calls and changes nothing.
+calls and changes nothing on its own.
 
 1. **Read the routers and check** once, so their T1 ports are known.
 2. Under *Phone systems this app doesn't manage*, add the show phone company (tick the
-   directory box to use the show directory's numbers) and any other PBX. Under *Circuits*,
-   add each T1 and what is at both ends. SIP peers between your routers are found by
-   address.
-3. Check again. The table shows who can reach whom; each problem below it
+   directory box to use the show directory's numbers) and any other PBX. A system with no
+   circuit to any router isn't checked.
+3. Under *Circuits*, press **Find where the T1s go**. It listens for about a minute to the
+   keepalives on every T1 that's up and works out which two ports share a cable. Add the
+   T1s that are down, or that lead to gear this app doesn't read, by hand. SIP peers
+   between your routers are found by address.
+4. Check again. The table shows who can reach whom; each problem below it
    opens to show where the call died.
 
 It finds missing routes, stripped digits, calls that get a second dial tone (no
 `direct-inward-dial`), patterns that cut dialing short, loops, blocked ranges, duplicate
-numbers and T1s that are down. *Suggested dial peers* are commands to look over and paste;
-the audit is repeated with them in place to show what they'd fix.
+numbers and T1s that are down.
+
+*Suggested fixes* lists the commands per router that would make the failing calls work. The
+audit is repeated with all of them in place to show what they'd fix, and *Read this first*
+says which calls they'd take over from an existing dial peer. **Send to** backs up that
+router's config, then sends it those lines; nothing is sent if the config changed since the
+audit. Save to NVRAM once the calls work.
 
 To plan a new number, type it, pick its router and press **Check this number**.
 
@@ -281,6 +308,8 @@ router/generate.py   desired state -> IOS command diffs (T1, ethernet, dial peer
 router/switch.py     Catalyst port/PoE/VLAN parsing + port config generation
 router/callaudit.py  follows calls across routers on paper (Call Audit tab)
 router/circuits.py   circuit IDs, and the router descriptions that carry them
+router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
+router/cabling.py    which T1 is plugged into which, from keepalive timing
 router/cdr.py        call-history parsing + SQLite billing store
 router/netmap.py     CDP/LLDP + configs -> map
 router/traffic.py    interface counters -> rates and alerts
@@ -295,7 +324,7 @@ tests/               run against a fake Cisco network, no hardware needed
 
 ```sh
 .venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag,
-                                         # test_callaudit, test_hangup
+                                         # test_callaudit, test_hangup, test_tc
 node tests/test_layout.js
 ```
 
