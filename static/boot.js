@@ -17,6 +17,8 @@ const TAB_LOADERS = {
   radius: loadRadius,
   pbxlines: loadPbxLines,
   pbxroutes: loadPbxRoutes,
+  pbxflow: loadPbxFlow,
+  pbxmail: loadPbxMail,
   routing: loadPeers,
   callaudit: loadCallAudit,
   phones: loadPhones,

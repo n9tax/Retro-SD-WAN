@@ -318,6 +318,13 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - Everything typed is checked in `clean()`: `;`, `[` and `${` mean something in those files. Dial
   uses `FILTER()` because a `T` pattern lets any character through.
 - Contexts: `pbx-phones` = lines + patterns, `trunk-<id>` = lines only (no loops between routers).
+- `router/callflow.py`: groups, menus, mailboxes; "goes to" is a number, `vm:<box>`, `hangup`, `again`.
+  `dest()` refuses what isn't there, so nothing in use can be removed; `renumber()` follows a new number.
+  Menus include `pbx-short` (max 6 digits, no T), never `pbx-routes`: toll fraud. `PXHOPS` ends loops.
+- `router/pbxaudio.py`: only 8 kHz mono 16-bit WAV; the browser converts, so no audio code here.
+  Messages are read from the spool, but moved and deleted by `asterisk -rx voicemail …` (it keeps
+  the lamp right). Needs UMask 0007 in asterisk.service. A PIN set on the phone lives in `secret.conf`.
+- The message lamp needs `mailboxes` on the endpoint AND the aor (told, or asked for).
 - Patterns look like IOS but match the WHOLE number. Dial peers made on a router: tags 1600-1699.
 - Routers reach it by `59..$`-style peers; 15.0 has no trusted list, 15.1(2)T and later get us added.
 - An endpoint's `callerid` replaces the caller's number on calls coming in: only set it on phones.

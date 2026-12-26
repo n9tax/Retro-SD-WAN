@@ -56,6 +56,7 @@ async function loadPbxLines() {
   const kind = $("#px-kind").value || "phone";
   $("#px-kind").innerHTML = Object.entries(PX.kinds).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
   $("#px-kind").value = kind;
+  if (!PX_EDIT && !$("#px-num").value) pxForm();
   pxDrawLines();
   await pxReach();
 }
@@ -105,14 +106,17 @@ function pxForm(l) {
   $("#px-pw").placeholder = l ? "empty = keep it" : "empty = made up";
   $("#px-add").textContent = l ? "Save" : "Add";
   $("#px-cancel").hidden = !l;
-  $("#px-pw-l").hidden = $("#px-kind").value !== "phone";
+  $("#px-secs").value = l?.secs || 25;
+  pfDest("#px-then", l?.then || "hangup");
+  pxPhoneOnly();
   if (l) $("#px-num").focus();
 }
-$("#px-kind").addEventListener("change", () => { $("#px-pw-l").hidden = $("#px-kind").value !== "phone"; });
+const pxPhoneOnly = () => $$("#px-form [data-phone]").forEach((x) => { x.hidden = $("#px-kind").value !== "phone"; });
+$("#px-kind").addEventListener("change", pxPhoneOnly);
 $("#px-cancel").addEventListener("click", () => pxForm());
 $("#px-add").addEventListener("click", async (e) => {
   const f = { name: $("#px-name").value, kind: $("#px-kind").value, note: $("#px-note").value };
-  if (f.kind === "phone") f.password = $("#px-pw").value;
+  if (f.kind === "phone") Object.assign(f, { password: $("#px-pw").value, secs: $("#px-secs").value, then: pfRead("#px-then") });
   const num = $("#px-num").value.trim(), typed = f.password;
   const body = PX_EDIT ? { ...f, ext: PX_EDIT, new_ext: num } : { ...f, numbers: num };
   const r = await busy(e.target, () => api("/api/pbx/lines", { body })).catch(() => null);
@@ -236,7 +240,7 @@ async function pxTry() {
   const q = new URLSearchParams({ number: $("#px-try").value, from: $("#px-from").value });
   const r = await busy($("#px-try-btn"), () => api("/api/pbx/where?" + q)).catch(() => null);
   if (!r) return;
-  $("#px-try-out").textContent = r.to === "line" ? `${r.number} is ${r.name} (${r.kind})`
+  $("#px-try-out").textContent = ["line", "group", "menu"].includes(r.to) ? `${r.number} is ${r.name} (${r.kind})`
     : r.to === "router" ? `${r.number} matches ${r.pattern} and goes to ${r.name}${r.sends === r.number ? "" : ` as ${r.sends}`}`
       : `${r.number} goes nowhere`;
 }

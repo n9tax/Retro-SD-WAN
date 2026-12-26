@@ -17,17 +17,19 @@ import subprocess
 import threading
 import time
 
+from router import callflow, pbxaudio
 from router.callaudit import Pattern, parse_numbers
 from router.dialplan import range_to_patterns
 from router.generate import ValidationError
 from router.session import RouterError
 
-KINDS = {"phone": "SIP phone", "hello": "says hello and your number", "echo": "echo test", "tone": "test tone"}
+KINDS = {"phone": "SIP phone", "hello": "says hello and your number", "echo": "echo test", "tone": "test tone",
+         "check": "listen to voicemail"}
 _ANSWER = {
     "hello": ["Playback(hello-world)", "SayDigits(${CALLERID(num)})"],
     "echo": ["Playback(demo-echotest)", "Echo()"],
     "tone": ["Milliwatt()"]}
-EMPTY = {"lines": [], "routes": [], "trunks": [], "networks": []}
+EMPTY = {"lines": [], "routes": [], "trunks": [], "networks": [], "groups": [], "menus": [], "boxes": [], "greetings": [], "zone": ""}
 MAX_AT_ONCE = 200
 PEER_TAGS = range(1600, 1700)           # dial peers the app makes on a router
 PEER_NOTE = "Phone System (app-managed)"
@@ -39,23 +41,6 @@ class PbxError(RouterError):
 
 
 # ---------------- what a person typed ----------------
-
-def _text(value, what, most=40):
-    """A name or note. These end up in Asterisk's files, where ; and [ mean something."""
-    t = " ".join(str(value or "").split())
-    if len(t) > most or not re.fullmatch(r"[\w .,'()&/+:-]*", t, re.A):
-        raise ValidationError(f"{what}: up to {most} plain letters, digits and . , ' ( ) & / + : -")
-    return t
-
-
-def _number(value):
-    n = str(value or "").strip()
-    if not re.fullmatch(r"\d{2,6}", n):
-        raise ValidationError(f"{n or 'the number'!r}: a line's number is 2 to 6 digits")
-    if n in ("911", "112", "933"):
-        raise ValidationError(f"{n} is for emergencies, it can't be a line")
-    return n
-
 
 def _password(value):
     p = str(value or "")
@@ -96,22 +81,22 @@ def clean(data):
     """The whole record, checked. Raises on the first thing that's wrong."""
     out, seen = copy.deepcopy(EMPTY), set()
     for l in data.get("lines", []):
-        n = _number(l.get("ext"))
+        n = callflow.number(l.get("ext"))
         if n in seen:
             raise ValidationError(f"there already is a line {n}")
         seen.add(n)
         kind = l.get("kind") or "phone"
         if kind not in KINDS:
             raise ValidationError(f"unknown kind of line {kind!r}")
-        line = {"ext": n, "kind": kind, "name": _text(l.get("name"), "name") or f"Line {n}",
-                "note": _text(l.get("note"), "note", 80), "off": bool(l.get("off"))}
+        line = {"ext": n, "kind": kind, "name": callflow.text(l.get("name"), "name") or f"Line {n}",
+                "note": callflow.text(l.get("note"), "note", 80), "off": bool(l.get("off"))}
         if kind == "phone":
-            line["password"] = _password(l.get("password"))
+            line.update(password=_password(l.get("password")), secs=l.get("secs"), then=l.get("then"))
         out["lines"].append(line)
     out["lines"].sort(key=lambda l: (len(l["ext"]), l["ext"]))
     ids = set()
     for t in data.get("trunks", []):
-        name = _text(t.get("name"), "router name", 30)
+        name = callflow.text(t.get("name"), "router name", 30)
         if not name:
             raise ValidationError("give the router a name")
         try:
@@ -139,7 +124,7 @@ def clean(data):
         if not re.fullmatch(r"\+?\d{0,12}", add):
             raise ValidationError(f"{text}: only digits can go in front")
         out["routes"].append({"pattern": text, "to": r["to"], "strip": int(strip), "add": add,
-                              "note": _text(r.get("note"), "note", 80)})
+                              "note": callflow.text(r.get("note"), "note", 80)})
     for n in data.get("networks", []):
         try:
             net = ipaddress.IPv4Network(str(n).strip(), strict=False)
@@ -149,7 +134,13 @@ def clean(data):
             raise ValidationError(f"{net} is too wide: phones may come from a /16 at most")
         if str(net) not in out["networks"]:
             out["networks"].append(str(net))
+    callflow.clean(out, data, {l["ext"]: f"line {l['ext']}" for l in out["lines"]})
     return out
+
+
+def numbers(d):
+    """Everything here that can be dialed."""
+    return [x["ext"] for x in d["lines"] + d["groups"] + d["menus"] if not x.get("off")]
 
 
 # ---------------- what Asterisk reads ----------------
@@ -161,7 +152,7 @@ def _section(name, **kv):
     return f"\n[{name}]\n" + "".join(f"{k}={v}\n" for k, v in kv.items())
 
 
-def render(d):
+def render(d, greetings="/opt/asterisk/var/greetings"):
     """-> {file name: text}"""
     p = _HEAD + "\n[pbx-acl]\ntype=acl\ndeny=0.0.0.0/0.0.0.0\n"
     for a in [t["host"] for t in d["trunks"]] + d["networks"]:
@@ -172,32 +163,54 @@ def render(d):
         p += _section(n, type="endpoint", context=n, aors=n, identify_by="ip", **media)
         p += _section(n, type="aor", contact=f"sip:{t['host']}:5060", qualify_frequency=60)
         p += _section(n, type="identify", endpoint=n, match=t["host"])
-    phones = [l for l in d["lines"] if l["kind"] == "phone" and not l["off"]]
-    for l in phones:
+    boxes = {b["box"] for b in d["boxes"]}
+    for l in (l for l in d["lines"] if l["kind"] == "phone" and not l["off"]):
         n = l["ext"]
+        # the message lamp: told to every phone, or to those that ask for it
+        lamp = {"mailboxes": n + "@pbx"} if n in boxes else {}
         p += _section(n, type="endpoint", context="pbx-phones", aors=n, auth=n, identify_by="username",
                       callerid=f"\"{l['name']}\" <{n}>", rtp_symmetric="yes", force_rport="yes",
-                      rewrite_contact="yes", **media)
+                      rewrite_contact="yes", **media, **lamp,
+                      **({"mwi_subscribe_replaces_unsolicited": "yes"} if lamp else {}))
         p += _section(n, type="auth", auth_type="userpass", username=n, password=l["password"])
-        p += _section(n, type="aor", max_contacts=1, remove_existing="yes", qualify_frequency=60)
+        p += _section(n, type="aor", max_contacts=1, remove_existing="yes", qualify_frequency=60, **lamp)
 
+    flow, menus = callflow.render(d, greetings)
     x = _HEAD + "\n[pbx-lines]\n"
+    plain = ""
     for l in d["lines"]:
         if l["off"]:
             continue
-        steps = [f"Dial(PJSIP/{l['ext']},45)"] if l["kind"] == "phone" else \
-            ["Answer()", "Wait(1)", *_ANSWER[l["kind"]], "Hangup()"]
-        x += f"exten => {l['ext']},1,{steps[0]}\n" + "".join(f" same => n,{s}\n" for s in steps[1:])
-    x += "\n[pbx-routes]\n"
+        if l["kind"] == "phone":
+            steps = callflow.line_steps(l)
+            plain += f"exten => {l['ext']},1,Dial(PJSIP/{l['ext']},25)\n"
+        elif l["kind"] == "check":
+            steps = callflow.check_steps(d["boxes"])
+        else:
+            steps = ["Answer()", "Wait(1)", *_ANSWER[l["kind"]], "Hangup()"]
+        x += callflow._exten(l["ext"], steps)
+    x += flow + "\n[pbx-routes]\n"
+    near = ""
     for r in d["routes"]:
         # FILTER: a T pattern would let odd characters from the caller through to Dial
         num = r["add"] + "${FILTER(0-9*#+,${EXTEN" + (f":{r['strip']}" if r["strip"] else "") + "})}"
-        x += f"exten => {asterisk_pattern(r['pattern'])},1,Dial(PJSIP/{num}@trunk-{r['to']},60)\n"
+        one = f"exten => {asterisk_pattern(r['pattern'])},1,Dial(PJSIP/{num}@trunk-{r['to']},60)\n"
+        x += one
+        near += one if callflow.short(r) else ""
     x += "\n; what a phone here may dial\n[pbx-phones]\ninclude => pbx-lines\ninclude => pbx-routes\n"
+    x += "\n; what a caller in a menu may dial besides: numbers that stay in the house\n[pbx-short]\n" + near
+    x += menus
+    # ring a phone to record a greeting; a router refuses calls without a caller's number
+    me = next((l["ext"] for l in d["lines"]), "5900")
+    x += ("\n[pbx-plain]\n" + plain + "include => pbx-routes\n\n[pbx-callme]\n"
+          f"exten => _X.,1,Set(CALLERID(all)=\"Phone System\" <{me}>)\n same => n,Goto(pbx-plain,${{EXTEN}},1)\n"
+          "\n[pbx-record]\n" + callflow._exten("s", [
+              "Answer()", "Wait(1)", f"Record({greetings}/recording.wav,4,{pbxaudio.MAX_SECS},k)",
+              f"Playback({greetings}/recording)", "Playback(goodbye)", "Hangup()"]))
     for t in d["trunks"]:
         # no pbx-routes: a number the router doesn't know would go round in circles
         x += f"\n; what may come in from {t['name']}\n[trunk-{t['id']}]\ninclude => pbx-lines\n"
-    return {"pjsip.conf": p, "extensions.conf": x}
+    return {"pjsip.conf": p, "extensions.conf": x, "voicemail.conf": _HEAD + callflow.voicemail_conf(d)}
 
 
 # ---------------- Asterisk itself ----------------
@@ -266,6 +279,10 @@ def channels(text):
 class Pbx:
     def __init__(self, path, asterisk=None, wait=6):
         self.path, self.ast, self.wait = path, asterisk or Asterisk(), wait
+        var = os.path.join(self.ast.home, "var")
+        self.greetings = pbxaudio.Greetings(os.path.join(var, "greetings"))
+        self.speaker = pbxaudio.Speaker(os.path.join(self.ast.home, "tts"))
+        self.mail = pbxaudio.Mailboxes(os.path.join(var, "spool", "asterisk", "voicemail", "pbx"), self.ast.run)
         self.lock = threading.Lock()
 
     def available(self):
@@ -288,17 +305,19 @@ class Pbx:
     def _load(self, d):
         """Make Asterisk read its files again. -> what's wrong, or None"""
         for c in ("module reload res_pjsip.so", "module reload res_pjsip_endpoint_identifier_ip.so",
-                  "module reload res_pjsip_authenticator_digest.so", "dialplan reload"):
+                  "module reload res_pjsip_authenticator_digest.so", "voicemail reload", "dialplan reload"):
             self.ast.run(c)
         ends = {"trunk-" + t["id"] for t in d["trunks"]} | {
             l["ext"] for l in d["lines"] if l["kind"] == "phone" and not l["off"]}
-        nums = {l["ext"] for l in d["lines"] if not l["off"]} | {asterisk_pattern(r["pattern"]) for r in d["routes"]}
+        boxes = {"mailbox " + b["box"] for b in d["boxes"]}
+        nums = set(numbers(d)) | {asterisk_pattern(r["pattern"]) for r in d["routes"]}
         until = time.time() + self.wait
         while True:
             got = set(re.findall(r"^\s*Endpoint:\s+([\w-]+)(?:/\S+)?\s", self.ast.run("pjsip show endpoints"), re.M))
             have = set(re.findall(r"^\s*'([^']+)' =>", self.ast.run("dialplan show pbx-lines")
                                   + self.ast.run("dialplan show pbx-routes"), re.M))
-            wrong = (got ^ ends) | (have ^ nums)
+            mail = {"mailbox " + n for n in re.findall(r"^pbx\s+(\d+)\s", self.ast.run("voicemail show users"), re.M)}
+            wrong = (got ^ ends) | (have ^ nums) | (mail ^ boxes)
             if not wrong:
                 return None
             if time.time() > until:
@@ -311,7 +330,7 @@ class Pbx:
             new = self.read()
             edit(new)
             new = clean(new)
-            files = render(new)
+            files = render(new, self.greetings.folder)
             old = self.ast.read(files)
             before = self.read()
             self.ast.run("core show uptime seconds")     # not running: say so before touching anything
@@ -359,6 +378,8 @@ class Pbx:
                 line["password"] = ""
             if not f.get("password"):
                 f.pop("password", None)
+            if f.get("ext"):
+                callflow.renumber(d, line["ext"], str(f["ext"]).strip())
             line.update(f)
         new = str(f.get("ext") or number).strip()
         return next(l for l in self.change(edit)["lines"] if l["ext"] == new)
@@ -381,6 +402,104 @@ class Pbx:
             d.update({k: v for k, v in parts.items() if k in ("routes", "trunks", "networks")})
         return self.change(edit)
 
+    # ----- groups, menus, mailboxes, greetings -----
+    KEY = {"groups": "ext", "menus": "ext", "boxes": "box"}
+
+    def put(self, what, old, item, zone=None):
+        """Add one (old is None) or replace the one numbered `old`."""
+        key = self.KEY[what]
+        item = {**item, key: str(item.get(key) or "").strip()}
+        catch = item.pop("catch", False)        # a new mailbox takes its line's unanswered calls
+
+        def edit(d):
+            line = next((l for l in d["lines"] if l["ext"] == item[key] and l["kind"] == "phone"), None)
+            d["zone"] = d.get("zone") or zone       # the browser's, to speak a message's time
+            if catch and line and not line.get("then"):
+                line["then"] = "vm:" + item[key]
+            if old is None:
+                d[what].append(item)
+                return
+            i = next((i for i, x in enumerate(d[what]) if x[key] == str(old)), None)
+            if i is None:
+                raise ValidationError(f"{old} isn't there any more")
+            if what == "boxes":
+                item["pin"] = item.get("pin") or d[what][i]["pin"]
+                callflow.renumber(d, "vm:" + str(old), "vm:" + item[key])
+            else:
+                callflow.renumber(d, str(old), item[key])
+                callflow.renumber({what: [item]}, str(old), item[key])
+            d[what][i] = item
+        changed_pin = what == "boxes" and item.get("pin")
+        new = self.change(edit)
+        if what == "boxes" and old not in (None, item[key]):
+            self.mail.moved(old, item[key])
+        if changed_pin:
+            self.mail.forget_pin(item[key])
+            self.ast.run("voicemail reload")
+        return next(x for x in new[what] if x[key] == item[key])
+
+    def drop(self, what, which):
+        key = self.KEY[what]
+
+        def edit(d):
+            d[what] = [x for x in d[what] if x[key] != str(which)]
+        self.change(edit)
+        if what == "boxes":
+            self.mail.wipe(which)
+
+    def save_greeting(self, gid, name, words="", audio=None):
+        """A new one needs audio; without it only the name changes."""
+        if audio is not None:
+            pbxaudio.check_wav(audio)
+        with self.lock:
+            d = self.read()
+            if gid and not any(g["id"] == str(gid) for g in d["greetings"]):
+                raise ValidationError("that greeting isn't there")
+            if not gid and audio is None:
+                raise ValidationError("there is nothing to hear yet")
+            new = str(gid or 1 + max((int(g["id"]) for g in d["greetings"]), default=0))
+        if audio is not None:
+            self.greetings.write(new, audio)
+
+        def edit(d):
+            g = next((g for g in d["greetings"] if g["id"] == new), None)
+            if not g:
+                g = {"id": new}
+                d["greetings"].append(g)
+            g.update(name=name, **({"text": words} if audio is not None else {}))
+        self.change(edit)
+        return new
+
+    def drop_greeting(self, gid):
+        def edit(d):
+            used = next((m for m in d["menus"] if m["greeting"] == str(gid)), None)
+            if used:
+                raise ValidationError(f"menu {used['ext']} still plays it")
+            d["greetings"] = [g for g in d["greetings"] if g["id"] != str(gid)]
+        self.change(edit)
+        self.greetings.remove(gid)
+
+    def record(self, number):
+        """Ring a phone; who picks up speaks after the beep and hears it back."""
+        w = self.where(number)
+        if w["to"] not in ("line", "router") or w.get("kind") not in (None, KINDS["phone"]):
+            raise ValidationError(f"{number} isn't a phone that can be called")
+        if self.recording()["busy"]:
+            raise ValidationError("a recording is running already")
+        try:
+            os.remove(self.greetings.taken)
+        except FileNotFoundError:
+            pass
+        self.ast.run(f"channel originate Local/{w['number']}@pbx-callme/n extension s@pbx-record")
+
+    def recording(self):
+        rows = [l.split("!") for l in self.ast.run("core show channels concise").splitlines()]
+        on = [r for r in rows if len(r) > 5 and r[1] == "pbx-record"]
+        ringing = any("@pbx-callme" in r[0] for r in rows)
+        done = os.path.exists(self.greetings.taken) and os.path.getsize(self.greetings.taken) > 44 + 4800
+        return {"busy": bool(on or ringing), "state": "recording" if any(r[5] == "Record" for r in on) else
+                "playing it back" if on and done else "ringing" if ringing or on else "done" if done else "nothing recorded"}
+
     # ----- looking -----
     def status(self):
         """What Asterisk says right now, merged with the record (never a password)."""
@@ -399,7 +518,13 @@ class Pbx:
         out["lines"] = [{**{k: v for k, v in l.items() if k != "password"}, "seen": seen.get(l["ext"])}
                         for l in d["lines"]]
         out["trunks"] = [{**t, "seen": seen.get("trunk-" + t["id"])} for t in d["trunks"]]
-        out["routes"], out["networks"] = d["routes"], d["networks"]
+        out.update({k: d[k] for k in ("routes", "networks", "groups", "menus", "zone")})
+        out["greetings"] = [{**g, "secs": self.greetings.secs(g["id"])} for g in d["greetings"]]
+        out["boxes"] = []
+        for b in d["boxes"]:
+            m = self.mail.messages(b["box"])
+            out["boxes"].append({"box": b["box"], "name": b["name"], "new": sum(x["new"] for x in m), "old": sum(not x["new"] for x in m)})
+        out["speaks"] = self.speaker.available()
         out["emergency"] = any(Pattern(r["pattern"] + "$").match("911") for r in d["routes"])
         return out
 
@@ -419,6 +544,10 @@ class Pbx:
         line = next((l for l in d["lines"] if l["ext"] == m.group(1)), None)
         if line:
             return {"number": number, "to": "line", "name": line["name"], "kind": KINDS[line["kind"]]}
+        for what, kind in (("groups", "ring group"), ("menus", "menu")):
+            x = next((x for x in d[what] if x["ext"] == m.group(1)), None)
+            if x:
+                return {"number": number, "to": what[:-1], "name": x["name"], "kind": kind}
         r = next((r for r in d["routes"] if asterisk_pattern(r["pattern"]) == m.group(1)), None)
         if not r:
             return {"number": number, "to": None}

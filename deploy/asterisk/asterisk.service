@@ -6,6 +6,8 @@ Wants=network-online.target
 User=asterisk
 Group=asterisk
 RuntimeDirectory=asterisk
+# the app is in the group: it plays and deletes messages
+UMask=0007
 Environment=LD_LIBRARY_PATH=/opt/asterisk/lib
 ExecStart=/opt/asterisk/sbin/asterisk -f -C /opt/asterisk/etc/asterisk/asterisk.conf
 Restart=on-failure

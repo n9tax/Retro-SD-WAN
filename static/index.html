@@ -46,6 +46,8 @@
   <button data-tab="tcusers" data-roles="tc">Dial-in</button>
   <button data-tab="tcset" data-roles="tc">Settings</button>
   <button data-tab="pbxlines" data-roles="pbx">Lines</button>
+  <button data-tab="pbxflow" data-roles="pbx">Groups &amp; Menus</button>
+  <button data-tab="pbxmail" data-roles="pbx">Voicemail</button>
   <button data-tab="pbxroutes" data-roles="pbx">Dial Patterns</button>
   <button data-tab="radius" data-roles="router,switch,unifi,tc,pbx">RADIUS</button>
   <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
@@ -459,7 +461,9 @@
         <label><span id="px-num-l">Numbers</span> <input id="px-num" placeholder="5910 or 5910-5919" style="width:11em" autocomplete="off"></label>
         <label>Name <input id="px-name" style="width:11em" autocomplete="off"></label>
         <label>What <select id="px-kind"></select></label>
-        <label id="px-pw-l">Password <input id="px-pw" type="password" placeholder="empty = made up" style="width:11em" autocomplete="new-password"></label>
+        <label data-phone>Password <input id="px-pw" type="password" placeholder="empty = made up" style="width:11em" autocomplete="new-password"></label>
+        <label data-phone>Rings for <input id="px-secs" type="number" min="5" max="120" style="width:5em"> s</label>
+        <label data-phone>No answer <span id="px-then"></span></label>
         <label>Note <input id="px-note" style="width:11em"></label>
         <button id="px-add" class="accent small">Add</button>
         <button id="px-cancel" class="small" hidden>Cancel</button>
@@ -469,6 +473,84 @@
     <div class="panel">
       <h2>Calls now</h2>
       <table id="px-calls"><thead><tr><th>Where</th><th>From</th><th>Dialed</th><th>State</th><th>For</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+  <section id="tab-pbxflow" class="tab">
+    <div class="panel">
+      <h2>Ring groups</h2>
+      <p class="hint">One number that rings several phones: lines here, and anything a dial pattern reaches.</p>
+      <table id="pf-groups"><thead><tr><th>Number</th><th>Name</th><th>Rings</th><th>How</th><th>No answer</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="btn-row"><button id="pf-g-new" class="small">Add group</button></div>
+      <div id="pf-g-form" hidden>
+        <div class="form-row">
+          <label>Number <input id="pf-g-ext" style="width:7em" autocomplete="off"></label>
+          <label>Name <input id="pf-g-name" style="width:13em" autocomplete="off"></label>
+          <label>Rings <input id="pf-g-members" class="mono" placeholder="1000-1011, 5910" style="width:20em" autocomplete="off"></label>
+        </div>
+        <div class="form-row">
+          <label>How <select id="pf-g-turns"><option value="">all at once</option><option value="1">one after another</option></select></label>
+          <label>For <input id="pf-g-secs" type="number" min="5" max="300" style="width:5em"> s</label>
+          <label>The caller hears <select id="pf-g-music"><option value="">ringing</option><option value="1">music</option></select></label>
+          <label>No answer <span id="pf-g-then"></span></label>
+          <button id="pf-g-save" class="accent small">Save group</button> <button id="pf-g-cancel" class="small">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Menus</h2>
+      <p class="hint">A greeting, then the caller presses a key. Callers in a menu can only reach numbers that stay in the house.</p>
+      <table id="pf-menus"><thead><tr><th>Number</th><th>Name</th><th>Greeting</th><th>Keys</th><th>No key</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="btn-row"><button id="pf-m-new" class="small">Add menu</button></div>
+      <div id="pf-m-form" hidden>
+        <div class="form-row">
+          <label>Number <input id="pf-m-ext" style="width:7em" autocomplete="off"></label>
+          <label>Name <input id="pf-m-name" style="width:13em" autocomplete="off"></label>
+          <label>Greeting <select id="pf-m-greeting"></select></label>
+          <label><input id="pf-m-dial" type="checkbox"> the caller may dial an extension</label>
+        </div>
+        <div id="pf-m-keys" class="pf-keys"></div>
+        <div class="form-row">
+          <label>Wait for a key <input id="pf-m-wait" type="number" min="0" max="30" style="width:5em"> s</label>
+          <label>No key <span id="pf-m-then"></span></label>
+          <button id="pf-m-save" class="accent small">Save menu</button> <button id="pf-m-cancel" class="small">Cancel</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Greetings</h2>
+      <table id="pf-greets"><thead><tr><th>Name</th><th>Says</th><th>Length</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="btn-row"><button id="pf-s-new" class="small">Add greeting</button></div>
+      <div id="pf-s-form" hidden>
+        <div class="form-row">
+          <label>Name <input id="pf-s-name" style="width:13em" autocomplete="off"></label>
+          <label>Make it by <select id="pf-s-how"><option value="say">typing it</option><option value="phone">speaking into a phone</option><option value="file">sound file</option></select></label>
+        </div>
+        <div data-how="say"><textarea id="pf-s-text" rows="3" maxlength="1000" style="width:100%;max-width:42em" aria-label="What the greeting says"></textarea>
+          <div class="btn-row"><button id="pf-s-say" class="small">Make the sound</button></div></div>
+        <div data-how="phone" class="form-row" hidden><label>Ring <input id="pf-s-num" style="width:7em" autocomplete="off"></label>
+          <button id="pf-s-ring" class="small">Ring it</button> <span id="pf-s-ringing" role="status" class="hint">Pick up, speak after the beep, press # or stay silent. You hear it once more.</span></div>
+        <div data-how="file" class="form-row" hidden><label>File <input id="pf-s-file" type="file" accept="audio/*"></label></div>
+        <audio id="pf-s-play" controls hidden></audio>
+        <div class="btn-row"><button id="pf-s-save" class="accent small">Save greeting</button> <button id="pf-s-cancel" class="small">Cancel</button></div>
+      </div>
+    </div>
+  </section>
+  <section id="tab-pbxmail" class="tab">
+    <div class="panel">
+      <h2>Mailboxes</h2>
+      <p id="pm-check" class="hint"></p>
+      <table id="pm-boxes"><thead><tr><th>Mailbox</th><th>Name</th><th>New</th><th>Heard</th><th>Filled by</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="form-row">
+        <label>Mailbox <input id="pm-box" placeholder="5910" style="width:7em" autocomplete="off"></label>
+        <label>Name <input id="pm-name" style="width:13em" autocomplete="off"></label>
+        <label>PIN <input id="pm-pin" type="password" inputmode="numeric" style="width:9em" autocomplete="new-password"></label>
+        <label id="pm-catch-l"><input id="pm-catch" type="checkbox" checked> takes unanswered calls of the line with this number</label>
+        <button id="pm-save" class="accent small">Add</button> <button id="pm-cancel" class="small" hidden>Cancel</button>
+      </div>
+    </div>
+    <div class="panel" id="pm-panel" hidden>
+      <h2>Messages for <span id="pm-who"></span></h2>
+      <table id="pm-msgs"><thead><tr><th></th><th>From</th><th>When</th><th>Length</th><th>Listen</th><th></th></tr></thead><tbody></tbody></table>
     </div>
   </section>
   <section id="tab-pbxroutes" class="tab">
@@ -1719,6 +1801,7 @@
 <script src="radius.js"></script>
 <script src="onelogin.js"></script>
 <script src="pbx.js"></script>
+<script src="pbxflow.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

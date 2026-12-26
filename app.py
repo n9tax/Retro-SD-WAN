@@ -10,6 +10,7 @@ import atexit
 import functools
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
@@ -46,6 +47,7 @@ from router import history as historymod
 from router import logins as loginsmod
 from router import netmap as netmapmod
 from router import pbx as pbxmod
+from router import pbxaudio
 from router import radius as radiusmod
 from router import snmp as snmpmod
 from router import traffic as trafficmod
@@ -1558,7 +1560,7 @@ def api_pbx_lines():
         _pbx.remove_lines(exts)
         _pbx_log(f"removed {auditmod.ranges(exts)}")
         return jsonify({"ok": True})
-    f = {k: b[k] for k in ("name", "kind", "note", "password", "off", "new_password") if k in b}
+    f = {k: b[k] for k in ("name", "kind", "note", "password", "off", "new_password", "secs", "then") if k in b}
     if b.get("ext"):
         make = f.get("new_password")
         if b.get("new_ext"):
@@ -1591,6 +1593,86 @@ def api_pbx_setup():
     return jsonify({"ok": True})
 
 
+@app.route("/api/pbx/<any(groups, menus, boxes):what>", methods=["POST", "DELETE"])
+def api_pbx_flow(what):
+    """POST {old, item} adds (old is null) or changes one, DELETE {which} removes it."""
+    b = request.json or {}
+    name = {"groups": "group", "menus": "menu", "boxes": "mailbox"}[what]
+    if request.method == "DELETE":
+        _pbx.drop(what, str(b.get("which")))
+        _pbx_log(f"removed {name} {b.get('which')}")
+        return jsonify({"ok": True})
+    item = dict(b.get("item") or {})
+    if isinstance(item.get("members"), str):
+        item["members"] = auditmod.parse_numbers(item["members"])
+    got = _pbx.put(what, b.get("old") or None, item, zone=b.get("zone"))
+    _pbx_log(f"saved {name} {got[_pbx.KEY[what]]}")
+    return jsonify({"ok": True})
+
+
+def _wav(path):
+    if not os.path.exists(path):
+        return api_error("there is nothing to hear", 404)
+    return send_file(path, mimetype="audio/wav", max_age=0)
+
+
+@app.route("/api/pbx/greetings", methods=["POST", "DELETE"])
+def api_pbx_greetings():
+    """POST {id, name, text, audio: base64 WAV} or {.., recorded: true} for what a phone just recorded."""
+    b = request.json or {}
+    if request.method == "DELETE":
+        _pbx.drop_greeting(str(b.get("id")))
+        _pbx_log(f"removed greeting {b.get('id')}")
+        return jsonify({"ok": True})
+    audio = pbxaudio.decode(b["audio"]) if b.get("audio") else None
+    if b.get("recorded"):
+        try:
+            with open(_pbx.greetings.taken, "rb") as f:
+                audio = f.read()
+        except OSError:
+            raise ValidationError("there is no recording")
+    gid = _pbx.save_greeting(b.get("id") or None, b.get("name"), b.get("text") or "", audio)
+    _pbx_log(f"saved greeting {gid}")
+    return jsonify({"ok": True, "id": gid})
+
+
+@app.route("/api/pbx/greetings/<gid>")
+def api_pbx_greeting(gid):
+    return _wav(_pbx.greetings.taken if gid == "recording" else _pbx.greetings.path(gid))
+
+
+@app.route("/api/pbx/say", methods=["POST"])
+def api_pbx_say():
+    """{text} -> the voice saying it, as a WAV"""
+    return send_file(io.BytesIO(_pbx.speaker.say((request.json or {}).get("text"))), mimetype="audio/wav")
+
+
+@app.route("/api/pbx/record", methods=["GET", "POST"])
+def api_pbx_record():
+    """POST {number} rings that phone to record a greeting, GET says how far it is."""
+    if request.method == "POST":
+        _pbx.record((request.json or {}).get("number"))
+    return jsonify(_pbx.recording())
+
+
+@app.route("/api/pbx/boxes/<box>/messages")
+def api_pbx_messages(box):
+    return jsonify({"messages": _pbx.mail.messages(box)})
+
+
+@app.route("/api/pbx/boxes/<box>/messages/<mid>", methods=["GET", "POST", "DELETE"])
+def api_pbx_message(box, mid):
+    """GET plays it, POST marks it heard, DELETE removes it."""
+    if request.method == "GET":
+        return _wav(_pbx.mail.audio(box, mid))
+    if request.method == "POST":
+        _pbx.mail.heard(box, mid)
+    else:
+        _pbx.mail.remove(box, mid)
+        _pbx_log(f"deleted a message in mailbox {box}")
+    return jsonify({"ok": True})
+
+
 @app.route("/api/pbx/where")
 def api_pbx_where():
     return jsonify(_pbx.where(request.args.get("number"), request.args.get("from") or "phones"))
@@ -1615,7 +1697,7 @@ def _pbx_router(tid, fresh=False):
 @app.route("/api/pbx/reach", methods=["GET", "POST"])
 def api_pbx_reach():
     """Does a router send our lines here? POST {trunk, preview} makes it."""
-    numbers = [l["ext"] for l in _pbx.read()["lines"] if not l["off"]]
+    numbers = pbxmod.numbers(_pbx.read())
     if request.method == "GET":
         t, _, node, us = _pbx_router(request.args.get("trunk"))
         cmds, stuck = pbxmod.peer_commands(node, numbers, us)

@@ -288,6 +288,13 @@ SIP phones and test numbers, and reaches each router over one SIP connection.
   which can be read again to type into the phone. The echo test, the test tone and the one that
   says hello are lines too. The column *From the routers* shows whether a call from there gets
   here; **Update** shows the dial peers a router still needs, then sends and saves them.
+- **Groups & Menus** — a ring group is one number that rings several phones, all at once or in
+  turn, here or behind a router. A menu plays a greeting and sends the caller on by the key they
+  press, or lets them dial an extension. A greeting is typed (the server speaks it), spoken into
+  any phone after **Ring it**, or taken from a sound file.
+- **Voicemail** — mailboxes with a PIN. Lines, groups and menus can end in one. Listen and delete
+  here, or from a phone through a line of the kind *listen to voicemail*; a phone with the
+  mailbox's number shows its message lamp.
 - **Dial Patterns** — where a phone's call goes when the number isn't a line here, written the
   Cisco way (`1...`, `[2-4]...`, `7T`), with digits to drop or put in front. One pattern covers
   all analog lines of a router. **Where does it go?** asks Asterisk itself.
@@ -295,10 +302,13 @@ SIP phones and test numbers, and reaches each router over one SIP connection.
   filters SIP with an access list, let this server in there.
 
 Each change is loaded at once and checked. If Asterisk doesn't take it, the old setup goes back.
-A call that came from a router is never passed on to a router, so nothing can go round in circles.
+A call that came from a router is never passed on to a router by a dial pattern, so nothing can go
+round in circles. A caller in a menu can only dial numbers of up to six digits, so nobody can
+call out at your expense; a key can still lead anywhere you choose.
 
 To install it, on a machine with podman and internet: `deploy/asterisk/build.sh`. Then on the
-server: `sudo deploy/asterisk/install.sh asterisk-22.x-debian13.tar.gz`.
+server: `sudo deploy/asterisk/install.sh asterisk-22.x-debian13.tar.gz voice.tar.gz`. The second
+file holds the voice for typed greetings (`deploy/asterisk/voice.sh` fetches it) and can be left out.
 
 ## Call audit
 

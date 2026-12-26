@@ -685,3 +685,7 @@ td.ca-cell { font-weight: 600; }
 .ca-warnline { color: var(--accent); margin: 8px 0; }
 .ck-ride { margin: 3px 0 0 10px; font-size: calc(12px * var(--fs, 1)); }
 #ck-table td { vertical-align: top; white-space: nowrap; }
+
+/* a menu's keys, laid out like the phone's */
+.pf-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(17em, 1fr)); gap: .4em 1em; max-width: 60em; margin: .6em 0; }
+.pf-keys b { display: inline-block; width: 1.2em; }
