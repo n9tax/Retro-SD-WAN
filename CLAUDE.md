@@ -91,7 +91,8 @@ and shared sqlite over a synced folder risks corruption).
 - Circuit IDs (`router/circuits.py`): `call_audit.circuits` is the only record of
   what a T1 is plugged into; the audit's links are derived from it. The number
   is the identity, codes are display only. Labels go in front of an existing
-  description and skip dial peers 899-999 (the dial plan rewrites those).
+  description (T1s and their serials: `ID to FAR PORT | own text`, rewritten when
+  the cable moves; T1s on no circuit: `spare, no cable`) and skip dial peers 899-999 (the dial plan rewrites those).
 - Judged on today's live state first; a peer that works only because a T1 is
   down is reported as `asleep`. A tie between equal patterns is random on IOS
   too, so it's a warning (`random`), fixed with `preference`.
@@ -316,6 +317,12 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   (_own_logins), so moving a device to RADIUS can't lock the app out.
 - The ARC takes 255.255.255.254 as "address from your own pool"; secrets are
   15 characters at most there. Proven with full PPP sessions, CHAP and PAP.
+- One login for all (`router/logins.py`): order matters. New user in, its stored
+  hash checked against the typed password (a test sign-in only proves RADIUS),
+  fresh sign-in, app config updated, THEN the other users go, then save. Until
+  the config is updated the new login is in `_new_logins`, or RADIUS refuses it.
+- Passwords in shown commands: `_no_secrets` (after_request) runs `router/hide.py`
+  over every JSON answer with "commands"/"command". New secret keyword = add it there.
 - Cisco: `aaa new-model` comes BEFORE the radius-server lines (15.1 on an
   IAD2430 refuses them until then) and after the local username. Never send
   `no aaa new-model`: newer IOS asks for a confirmation and forgets how the

@@ -58,8 +58,13 @@ show-floor jobs:
 - **Security** — per-device audit cards plus one-click fixes: enable secret / vty /
   console / local-user passwords, SSHv2 enablement (key generation, vty transport),
   management ACL on the vtys, password-encryption, http-server off, MOTD banner.
+  *One login for every router and switch* gives them all the same local user, tries it on
+  each, and only then deletes the other local users, updates the Devices tab and saves.
   The app itself can serve HTTPS (self-signed) and has user accounts (see
   *Signing in*).
+- **Shut ports** — shutting a switch or router port from the app puts a message of your
+  choice (`UNUSED`, set on the switch's port page) in front of its description; enabling it
+  takes the message off again.
 - **Voice ports** — see every FXS/FXO/PRI port and which dial peers point at it.
 - **Simulated billing** — pull `show call history voice` over serial or a TCP/IP
   (telnet) connection, dedupe legs into calls in a local SQLite store, rate them
@@ -315,8 +320,13 @@ codes are set under *Names for the ends*; renaming one rewrites every ID. What r
 shares its number (`101/PRI/BELL/INTL`, `101/PPP/BELL/INTL`). Ports aren't part of the ID, so
 moving a cable doesn't change it.
 
-*Put the IDs on the routers* shows the descriptions first and sends them only when you press
-the button for that router. Two routers with the same number on a T1 are then linked by
+*Label the T1s on the routers* writes the ID and the far end on every T1 and the serial ports
+behind it, with your own text kept after a bar:
+`101/T1/BELL/INTL to 2911 T1 0/2/0 | road case`. For an outside system, type what it's plugged
+into in the port box (`slot 13`). A T1 on no circuit with nothing up on it becomes
+`spare, no cable`, unless it has a description. The descriptions are shown first and sent only
+when you press the button for that router; tick *dial peers too* to put the ID on those as
+well. Press it again after moving a cable. Two routers with the same number on a T1 are then linked by
 themselves.
 
 ## Billing notes
@@ -347,6 +357,8 @@ router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
 router/radius.py       the RADIUS server; users in data/radius.json, records in data/radius.sqlite
 router/aaa.py          moves a router's or switch's sign-in to it, with a way back
+router/logins.py       one local login on every device, proven before the old ones go
+router/hide.py         takes the passwords out of commands shown on the pages
 router/tcsettings.py   Total Control: every setting; the cards' come from tc_settings.json
 router/cabling.py    which T1 is plugged into which, from keepalive timing
 router/cdr.py        call-history parsing + SQLite billing store

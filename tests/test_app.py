@@ -193,6 +193,9 @@ def test_sign_in():
     pw1 = ok(c.post("/api/radius/users", json={"name": "caller", "new": True, "kind": "dialup"}))["password"]
     pw2 = ok(c.post("/api/radius/users", json={"name": "tech", "new": True, "kind": "maintainer"}))["password"]
     sec = ok(c.post("/api/radius/clients", json={"address": "192.0.2.1", "name": "gw", "kind": "gear"}))["secret"]
+    typed = ok(c.post("/api/radius/users", json={"name": "typed", "new": True, "kind": "maintainer", "password": "typed-by-hand"}))
+    assert typed["password"] is None, "a typed password came back"
+    ok(c.delete("/api/radius/users/typed"))
     for r in (sam.post("/api/radius/users", json={"name": "x", "new": True, "kind": "dialup"}), sam.get("/api/radius/users/caller"),
               sam.delete("/api/radius/users/caller"), sam.post("/api/radius/server", json={"on": True}),
               sam.post("/api/radius/clients", json={}), sam.post("/api/radius/chassis", json={"device": "x"}),
@@ -210,6 +213,19 @@ def test_sign_in():
     assert A._own_logins("192.0.2.5", gear) == [("app", "p1")] and A._own_logins("192.0.2.6", gear) == [("app", "p2")]
     assert A._own_logins("127.0.0.1") == [] and A._dev_host(DEVS[0]) == "127.0.0.1" and A._dev_host(gear[3]) is None
     assert c.post("/api/radius/gear", json={"device": VG, "preview": True}).status_code == 409      # server is off
+    # one login everywhere: admins only, never the chassis, and the one being tried is let in by RADIUS
+    assert sam.get("/api/security/login").status_code == sam.post("/api/security/login", json={"router": VG}).status_code == 403
+    assert VG in [d["id"] for d in ok(c.get("/api/security/login"))["devices"]]
+    assert c.post("/api/security/login", json={"router": VG, "user": "admin", "password": "short"}).status_code == 400
+    got = c.post("/api/security/login", json={"router": VG, "user": "admin", "preview": True})
+    assert "users" in ok(got) and got.get_json()["remove"] == [u for u in got.get_json()["users"] if u != "admin"], got.data
+    A._new_logins["192.0.2.5"] = ("admin", "new")
+    assert A._own_logins("192.0.2.5", gear) == [("admin", "new"), ("app", "p1")]
+    A._new_logins.clear()
+    # what was typed into the password boxes isn't shown again
+    sent = c.post("/api/security/apply", json={"device": VG, "section": "passwords", "what": {
+        "enable_secret": "typed-1", "local_user": {"name": "joe", "password": "typed-2"}, "console_password": "typed-3"}})
+    assert "enable secret ***" in ok(sent)["commands"] and "typed-" not in sent.get_data(as_text=True), sent.data
     ok(c.delete("/api/radius/users/caller"))
     # changing a password signs that user's other browsers out, nobody else's
     A._login_limiter.clear("ip:127.0.0.1")
@@ -278,6 +294,27 @@ def test_switch_ports(c):
     assert len(ports) == 6 and ports["Gi1/0/4"]["status"] == "err-disabled", ports
     assert ports["Gi1/0/5"]["poe_power"] == 6.3 and "SEP00AABBCC3230" in ports["Gi1/0/5"]["neighbor"]
     assert [v["id"] for v in d["vlans"]] == [10, 20, 30, 40, 50, 60, 70, 80]
+    # shutting a port says so in its description, and enabling it takes that back
+    from router.switch import shut_description as sd, shut_message
+    IF = "interface GigabitEthernet1/0/9\r\n description printer, a name longer than 18 letters \r\n%s switchport access vlan 10\r\nend"
+    up, shut = IF % "", (IF % " shutdown\r\n").replace("printer", "UNUSED | printer")
+    long = "printer, a name longer than 18 letters"
+    assert sd(up, True, None, "UNUSED") == sd(up, True, long, "UNUSED") == "UNUSED | " + long
+    assert sd(up, True, "mine", "UNUSED") is None and sd(up, False, None, "UNUSED") is None and sd(up, True, None, "") is None
+    assert sd("interface Gi1\n", True, None, "UNUSED") == "UNUSED" and sd("interface Gi1\n description UNUSED\n", True, None, "UNUSED") is None
+    assert sd(shut, False, None, "UNUSED") == sd(shut, False, None, "OFF", ["UNUSED"]) == sd(shut, False, None, "", ["UNUSED"]) == long
+    assert sd("interface Gi1\n description UNUSED\n shutdown\n", False, None, "UNUSED") == ""
+    assert sd(shut, True, None, "OFF", ["UNUSED"]) is None and sd(IF % " shutdown\r\n", False, None, "UNUSED") is None
+    for bad in ("what?", "a | b", "x" * 61):
+        assert c.post("/api/settings", json={"port_shut": {"message": bad}}).status_code == 400, bad
+    assert ok(c.post("/api/settings", json={"port_shut": {"message": " NOT  IN USE "}}))["settings"]["port_shut"] == \
+        {"message": "NOT IN USE", "earlier": ["UNUSED"]}
+    r = ok(c.post("/api/switch/port", json={"device": "core-sw", "port": "Gi1/0/6", "set": {"enabled": False}}))
+    assert r["described"].startswith("NOT IN USE") and r["commands"][1] == " description " + r["described"] and " shutdown" in r["commands"], r
+    r = ok(c.post("/api/switch/port", json={"device": "core-sw", "port": "Gi1/0/6", "set": {"enabled": False, "description": "mine"}}))
+    assert r["described"] is None and " description mine" in r["commands"], r
+    ok(c.post("/api/settings", json={"port_shut": {"message": "UNUSED"}}))
+    assert ok(c.get("/api/switch/overview?device=core-sw"))["shut_message"] == "UNUSED"
     print("switch ports OK")
 
 
@@ -317,7 +354,8 @@ def test_call_audit(c):
     assert [r["id"] for r in row["rides"]] == ["101/HDLC/BELL/TELCO", "101/PRI/BELL/TELCO"], row
     plan = ok(c.post("/api/circuits/labels", json={"preview": True}))["routers"]
     cmds = next(r for r in plan if r["device"] == VG)["commands"]
-    assert "controller T1 0/3/0" in cmds and " description 101/T1/BELL/TELCO" in cmds, cmds
+    assert "controller T1 0/3/0" in cmds and " description 101/T1/BELL/TELCO to Telco" in cmds, cmds
+    assert not any("dial-peer" in x for x in cmds), cmds
     assert show(c, "show running-config")["output"] == before, "a preview changed the router"
     done = ok(c.post("/api/circuits/labels", json={"router": VG}))
     row = done["circuits"]["rows"][0]

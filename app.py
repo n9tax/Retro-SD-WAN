@@ -41,7 +41,9 @@ from router import cabling as cablingmod
 from router import callaudit as auditmod
 from router import cdr as cdrmod
 from router import circuits as circuitsmod
+from router import hide as hidemod
 from router import history as historymod
+from router import logins as loginsmod
 from router import netmap as netmapmod
 from router import radius as radiusmod
 from router import snmp as snmpmod
@@ -113,6 +115,9 @@ DEFAULT_SETTINGS = {
     # every device's running-config, automatically every interval_hours (and
     # on demand), keeping the last `keep` versions
     "backups": {"enabled": True, "interval_hours": 24, "keep": 100},
+    # goes in front of a port's description when it is shut here, and comes
+    # off when it is enabled; earlier = messages used before, known ones too
+    "port_shut": {"message": "UNUSED", "earlier": []},
     # what the call audit can't read from a config: the circuits between
     # places (router/circuits.py), a short code for each place, and the
     # numbers on phone systems the app doesn't manage. retired = circuit
@@ -463,6 +468,18 @@ def _ui_auth():
     return redirect("/login.html?next=" + quote(request.full_path.rstrip("?")))
 
 
+@app.after_request
+def _no_secrets(r):
+    """Pages show the commands that were sent and what the router said. Not the
+    passwords in them, whichever page it is."""
+    if r.is_json and not r.direct_passthrough and re.search(rb'"(\w*commands|command)"', r.get_data()):
+        data = r.get_json(silent=True)
+        clean = hidemod.response(data)
+        if clean != data:
+            r.set_data(json.dumps(clean))
+    return r
+
+
 def _limited(key):
     wait = _login_limiter.blocked(key)
     return wait and api_error(f"too many wrong passwords — try again in {wait} s", 429)
@@ -590,9 +607,14 @@ def _dev_host(d):
     return next((h for t in (d.get("transport"), "ssh", "telnet") if (h := (d.get(t) or {}).get("host"))), None)
 
 
+_new_logins = {}         # address -> (user, password) while /api/security/login tries it
+_new_login_lock = threading.Lock()
+
+
 def _own_logins(ip, devices=None):
     """What this app itself signs in to the router at that address with."""
-    return [(d["login_username"], d["login_password"]) for d in devices or load_settings()["devices"]
+    new = _new_logins.get(ip)
+    return ([new] if new else []) + [(d["login_username"], d["login_password"]) for d in devices or load_settings()["devices"]
             if _dev_host(d) == ip and d.get("login_username") and d.get("login_password")]
 
 
@@ -642,13 +664,13 @@ _RADIUS_FIELDS = {"kind", "password", "level", "ip", "idle", "session", "expires
 
 @app.route("/api/radius/users", methods=["POST"])
 def api_radius_users():
-    """{name, new, ..fields}. An empty password is made up; whichever it is comes back once."""
+    """{name, new, ..fields}. An empty password is made up and comes back once; a typed one doesn't."""
     if no := _need_admin():
         return no
     b = request.json or {}
     pw = _radius_store.set_user(b.get("name"), new=bool(b.get("new")), **{k: v for k, v in b.items() if k in _RADIUS_FIELDS})
     print(f"[radius] {g.user['name']} {'added' if b.get('new') else 'changed'} {b.get('name')}", flush=True)
-    return jsonify({"ok": True, "password": pw})
+    return jsonify({"ok": True, "password": None if b.get("password") else pw})
 
 
 @app.route("/api/radius/users/<name>", methods=["GET", "DELETE"])
@@ -671,7 +693,8 @@ def api_radius_clients():
     if request.method == "DELETE":
         _radius_store.remove_client(b.get("address"))
         return jsonify({"ok": True})
-    return jsonify({"ok": True, "secret": _radius_store.set_client(b.get("address"), b.get("name"), b.get("kind"), b.get("secret"))})
+    secret = _radius_store.set_client(b.get("address"), b.get("name"), b.get("kind"), b.get("secret"))
+    return jsonify({"ok": True, "secret": None if b.get("secret") else secret})
 
 
 @app.route("/api/radius/chassis", methods=["POST"])
@@ -993,10 +1016,15 @@ def api_ethernet_preview():
 @app.route("/api/ethernet/apply", methods=["POST"])
 def api_ethernet_apply():
     dev = req_device("router")
-    cmds = generate_ethernet_commands(request.json or {})
+    op, note = dict(request.json or {}), None
+    if op.get("action") == "iface_update" and "shutdown" in op:
+        note = _shut_note(dev, op.get("name", ""), bool(op["shutdown"]), op.get("description"))
+        if note is not None:
+            op["description"] = note
+    cmds = generate_ethernet_commands(op)
     results, errors = hub.session(dev).apply_config(cmds)
     refresh_state(dev)
-    return jsonify({"ok": not errors, "commands": cmds,
+    return jsonify({"ok": not errors, "commands": cmds, "described": note,
                     "results": results, "errors": errors})
 
 
@@ -1636,7 +1664,8 @@ def api_switch_overview():
     ports = switchmod.merge_ports(status, poe)
     for p in ports:
         p["neighbor"] = cdp.get(p["port"])
-    return jsonify({"ports": ports, "vlans": vlans})
+    return jsonify({"ports": ports, "vlans": vlans,
+                    "shut_message": load_settings()["port_shut"]["message"]})
 
 
 @app.route("/api/interfaces")
@@ -2358,11 +2387,25 @@ def api_netmap_layout():
     return jsonify({"ok": True, "count": len(pos)})
 
 
+def _shut_note(dev, port, closing, typed):
+    """The description a port gets for being shut or enabled, or None."""
+    if not switchmod.PORT_RE.match(port):
+        return None                      # refused with a reason further on
+    conf = load_settings()["port_shut"]
+    running = hub.session(dev).run(f"show running-config interface {port}", timeout=60)
+    return switchmod.shut_description(running, closing, typed, conf["message"], conf["earlier"])
+
+
 @app.route("/api/switch/port", methods=["POST"])
 def api_switch_port():
     dev = req_device("switch")
     body = request.json or {}
     changes = body.get("set", {})
+    note = None
+    if "enabled" in changes:
+        note = _shut_note(dev, body.get("port", ""), not changes["enabled"], changes.get("description"))
+        if note is not None:
+            changes = {**changes, "description": note}
     cmds = switchmod.generate_port_commands(body.get("port", ""), changes)
     # assigning an access VLAN? make sure every trunk on this switch
     # carries it, or the new VLAN is an island (the classic gotcha)
@@ -2377,7 +2420,7 @@ def api_switch_port():
         cmds += add_cmds
     results, errors = hub.session(dev).apply_config(cmds)
     return jsonify({"ok": not errors, "commands": cmds,
-                    "trunks_updated": trunks_updated,
+                    "trunks_updated": trunks_updated, "described": note,
                     "results": results, "errors": errors})
 
 
@@ -2699,9 +2742,11 @@ def api_circuits_find():
 
 @app.route("/api/circuits/labels", methods=["POST"])
 def api_circuits_labels():
-    """Descriptions that carry the circuit IDs. {preview} lists the commands
-    per router; without it, {device} gets them (running-config only)."""
+    """Descriptions that carry the circuit IDs and say where each T1 goes.
+    {preview} lists the commands per router; without it, {router} gets them
+    (running-config only). {peers}: the dial peers of the T1s too."""
     body = request.json or {}
+    peers = bool(body.get("peers"))
     preview, dev = bool(body.get("preview")), body.get("router")
     if not preview:
         cfg = hub.device_conf(dev)
@@ -2709,13 +2754,16 @@ def api_circuits_labels():
         if _audit_cache[dev]["how"] != "live":
             raise RouterError(f"{cfg.get('name') or dev} didn't answer: {_audit_cache[dev]['error']}")
     net, _, circuits = _audit_net(read=preview)
-    codes = circuitsmod.all_codes(_audit_places(), load_settings()["call_audit"].get("codes"))
+    places = _audit_places()
+    codes = circuitsmod.all_codes(places, load_settings()["call_audit"].get("codes"))
     out = []
     for n in net.nodes.values():
         items = [l for c in circuits for e in "az" if c[e]["place"] == f"dev:{n.id}"
-                 for l in circuitsmod.labels(n, c, e, codes, _place_of(net))]
+                 for l in circuitsmod.labels(n, c, e, codes, _place_of(net), places)]
+        items += circuitsmod.spares(n, {c[e]["port"] for c in circuits for e in "az"
+                                        if c["type"] == "T1" and c[e]["place"] == f"dev:{n.id}"})
         out.append({"device": n.id, "name": n.name, "live": _audit_cache[n.id]["how"] == "live",
-                    "commands": circuitsmod.label_commands(items), "labels": len(items)})
+                    "commands": circuitsmod.label_commands(items, peers), "labels": len(items)})
     if preview:
         return jsonify({"routers": out})
     cmds = next(r["commands"] for r in out if r["device"] == dev)
@@ -3889,6 +3937,58 @@ def api_security_apply():
                     "results": results, "errors": errors})
 
 
+@app.route("/api/security/login", methods=["GET", "POST"])
+def api_security_login():
+    """One local login for every router and switch, one device per request.
+    GET: the devices. POST {router, user, preview}: its users now, and which
+    would go. Without preview, {password, enable} too: changed, tried, saved
+    (router/logins.py). A Total Control isn't one of them: its list of users is
+    also who may dial in."""
+    if no := _need_admin():
+        return no
+    gear = [d for d in ios_devices() if d.get("role") in ("router", "switch") and _dev_host(d)]
+    if request.method == "GET":
+        return jsonify({"devices": [{"id": d["id"], "name": d.get("name") or d["id"]} for d in gear]})
+    b = request.json or {}
+    conf = next((d for d in gear if d["id"] == b.get("router")), None)
+    if not conf:
+        return api_error("no such router or switch", 400)
+    dev, user, host = conf["id"], str(b.get("user") or "").strip(), _dev_host(conf)
+    password, enable = str(b.get("password") or ""), bool(b.get("enable"))
+    loginsmod.check(user, "preview-only" if b.get("preview") else password)
+    sess = hub.session(dev)
+    sess.retry_now()
+    if b.get("preview"):
+        return jsonify({"ok": True, **loginsmod.look(sess.run("show running-config", timeout=90), user)})
+    new = {**conf, "login_username": user, "login_password": password}
+    if enable:
+        new["enable_password"] = password
+
+    def sign_in():
+        s = RouterSession(lambda: new)
+        s.connect()
+        return s
+
+    def keep():
+        with _new_login_lock:
+            s = load_settings()
+            for d in s["devices"]:
+                if d["id"] == dev:
+                    d.update({k: new.get(k, "") for k in ("login_username", "login_password", "enable_password")})
+            save_settings(s)
+    if _new_logins.setdefault(host, (user, password)) != (user, password):
+        return api_error("this device's login is being changed already", 409)
+    try:
+        r = loginsmod.change(sess, user, password, enable, sign_in, keep)
+    finally:
+        _new_logins.pop(host, None)
+    if not r["undone"]:
+        hub.drop_session(dev)                # it is still signed in as the old user
+    print(f"[login] {g.user['name']}: the login of {conf.get('name')} is now {user!r}" if r["ok"] else
+          f"[login] {g.user['name']}: {conf.get('name')}: {r['error']}", flush=True)
+    return jsonify(r)
+
+
 @app.route("/api/account/webapp", methods=["POST"])
 def api_account_webapp():
     """How this app is reached: HTTPS, and the address written into phones."""
@@ -4243,6 +4343,10 @@ def api_settings():
                 after = {d["id"]: json.dumps(d, sort_keys=True) for d in s["devices"]}
                 # hang up on devices that were removed or changed
                 stale = [i for i in before if before[i] != after.get(i)]
+            elif k == "port_shut":
+                old, new = s[k], switchmod.shut_message((v or {}).get("message"))
+                known = [m for m in [old["message"], *old["earlier"]] if m and m != new]
+                s[k] = {"message": new, "earlier": list(dict.fromkeys(known))[:10]}
             elif k == "https":
                 continue    # only /api/account/webapp
             elif k in DEFAULT_SETTINGS:

@@ -308,18 +308,19 @@ function ckShowFound(r) {
 
 // ---------- the IDs as descriptions on the routers ----------
 async function ckLabels() {
-  const r = await api("/api/circuits/labels", { body: { preview: true } });
+  const peers = $("#ck-peers").checked;
+  const r = await api("/api/circuits/labels", { body: { preview: true, peers } });
   const todo = r.routers.filter((x) => x.commands.length);
   $("#ck-labels-out").innerHTML = !todo.length
-    ? `<p class="hint">${r.routers.some((x) => x.labels) ? "Every label already carries its circuit ID."
+    ? `<p class="hint">${r.routers.some((x) => x.labels) ? "Every label is up to date."
       : "Nothing to label yet. Add circuits and save them first."}</p>`
-    : `<p class="hint">These change descriptions only, and keep the text that's already there after the ID.</p>` +
+    : `<p class="hint">These change descriptions only, and keep your own text that's already there. A T1 on no circuit, with nothing up on it, is called spare.</p>` +
       todo.map((x) => `<h3>${esc(x.name)} ${x.live
         ? `<button class="small accent" data-ck-apply="${esc(x.device)}">Send to ${esc(x.name)}</button>`
         : `<span class="hint">didn't answer, so this can't be sent now</span>`}</h3>
       <pre class="mono-block">${esc(x.commands.join("\n"))}</pre>`).join("");
   $$("#ck-labels-out [data-ck-apply]").forEach((b) => b.addEventListener("click", () => busy(b, async () => {
-    const a = await api("/api/circuits/labels", { body: { router: b.dataset.ckApply } });
+    const a = await api("/api/circuits/labels", { body: { router: b.dataset.ckApply, peers } });
     CK_VIEW = a.circuits;
     renderCircuits();
     toast(a.ok ? "labels are on. Save to NVRAM to keep them after a reboot"

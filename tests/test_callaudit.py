@@ -408,6 +408,28 @@ def test_circuits():
     heads = [i["header"] for i in items]
     assert heads == ["controller T1 0/2/0", "interface Serial0/2/0:23", "dial-peer voice 32 pots"], heads
     assert ck._label("101/T1/OLD/NAME road case", "101/T1/BELL/HUB", 80) == "101/T1/BELL/HUB road case"
+    # a T1 also says where the other end is; own words stay, an old far end doesn't
+    L = lambda old: ck._label(old, "101/T1/BELL/HUB", 80, "CASE T1 0/3/0")
+    assert L("") == L("spare, no cable") == L("101/T1/OLD/NAME to HUB T1 0/9/0") == "101/T1/BELL/HUB to CASE T1 0/3/0"
+    assert L("road case") == L("101/T1/OLD/NAME road case") == L(L("road case")) == \
+        L("101/T1/OLD/NAME to HUB T1 0/9/0 | road case") == "101/T1/BELL/HUB to CASE T1 0/3/0 | road case"
+    items = ck.labels(n.nodes["hub"], good[0], "z", codes, resolve, PLACES)
+    assert items[0]["want"].startswith("101/T1/BELL/HUB to " + PLACES["dev:case"] + " T1 0/3/0"), items
+    assert "dial-peer" not in " ".join(ck.label_commands(items, peers=False)) and items[2]["peer"], items
+    told = ck.labels(n.nodes["hub"], dict(good[1], z={"place": "sys:telco", "port": "slot 13"}), "a", codes, resolve, PLACES)
+    assert told[0]["want"].startswith("103/T1/HUB/TELCO to " + PLACES["sys:telco"] + " slot 13"), told
+    # T1s on no circuit: spare when they are down, never when up or not known
+    hub = ca.Node("hub", "HUB", HUB)
+    assert not [i for i in ck.spares(hub, {"0/3/0"}) if i["header"].startswith("interface")], "guessed without looking"
+    hub.live = {"isdn": {"0/2/0:23": {"up": False}, "0/3/0:23": {"up": False}}}
+    got = ck.spares(hub, {"0/3/0"})
+    assert [(i["header"], i["want"]) for i in got][:2] == [("controller T1 0/2/0", "spare, no cable"),
+                                                          ("interface Serial0/2/0:23", "spare, no cable")], got
+    hub.live["isdn"]["0/2/0:23"]["up"] = True
+    assert not [i for i in ck.spares(hub, {"0/3/0"}) if "0/2/0" in i["header"]]
+    kept = ck.spares(ca.Node("hub", "HUB", HUB.replace("controller T1 0/2/0", "controller T1 0/2/0\n description for the GPS clock"),
+                             {"isdn": {"0/2/0:23": {"up": False}}}), {"0/3/0"})
+    assert {i["want"] for i in kept if "0/2/0" in i["header"]} == {"for the GPS clock"}, kept
     assert [i["header"] for i in ck.labels(n.nodes["hub"], good[2], "a", codes, resolve)] == \
         ["dial-peer voice 41 voip"]
     assert not [i for i in ck.labels(n.nodes["case"], good[0], "a", codes, resolve) if "voice 901" in i["header"]]
@@ -416,7 +438,7 @@ def test_circuits():
     text = {}
     for k, c, e in (("case", good[0], "a"), ("hub", good[0], "z"), ("hub", good[1], "a")):
         raw = text.get(k) or n.nodes[k].raw
-        text[k] = ca.apply_text(raw, ck.label_commands(ck.labels(n.nodes[k], c, e, codes, resolve)))
+        text[k] = ca.apply_text(raw, ck.label_commands(ck.labels(n.nodes[k], c, e, codes, resolve, PLACES)))
     nodes = [ca.Node(k, k.upper(), text.get(k, BARN)) for k in ("case", "hub", "barn")]
     auto = ck.found(nodes, codes, ["sys:telco"], set())
     assert ck.trunks(auto, nodes) == links, auto

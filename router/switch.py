@@ -172,6 +172,37 @@ def generate_port_commands(port, changes):
     return cmds
 
 
+def shut_message(text):
+    """The message as the setting keeps it; empty switches this off."""
+    text = " ".join(str(text or "").split())
+    if len(text) > 60 or not text.isprintable() or "?" in text or "|" in text:
+        raise ValidationError("the message can have up to 60 characters, without ? and |")
+    return text
+
+
+def shut_description(running, closing, typed, message, earlier=()):
+    """What a port's description becomes when it is shut or enabled: the
+    message goes in front ("UNUSED | printer") and comes off again. None = as it
+    is. running: `show running-config interface X`; typed: a description given
+    along with it, which wins; earlier: messages used before this one."""
+    have = re.search(r"(?m)^ description (.*?)\s*$", running.replace("\r", ""))
+    have = have.group(1) if have else ""
+    was_shut = bool(re.search(r"(?m)^ shutdown\s*$", running))
+    if closing == was_shut or (typed is not None and typed.strip() != have):
+        return None
+    rest = have
+    for m in [message, *earlier]:
+        if m and (have == m or have.startswith(m + " | ")):
+            rest = have[len(m) + 3:]
+            break
+    want = rest
+    if closing:
+        if not message:
+            return None
+        want = f"{message} | {rest}"[:200].rstrip() if rest else message
+    return want if want != have else None
+
+
 def generate_vlan_commands(vlan_id, name=None, delete=False):
     vlan_id = int(vlan_id)
     if not 1 <= vlan_id <= 4094:

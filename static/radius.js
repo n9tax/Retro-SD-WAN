@@ -40,10 +40,21 @@ async function loadRadius() {
     <td style="color:var(--${l.ok ? "green" : "red"})">${l.ok ? "signed in" : esc(l.reason)}</td></tr>`, 5, "no sign-ins yet");
 }
 
-function rdTell(text) {
-  $("#rd-told").hidden = !text;
-  $("#rd-told").textContent = text || "";
+// A secret in the text is dots until Show, and dots again after half a minute.
+let RD_HIDE = 0;
+function rdTell(text, secret) {
+  const show = (on) => {
+    clearTimeout(RD_HIDE);
+    $("#rd-told").textContent = !text ? "" : !secret ? text : text.replace("{}", () => on ? secret : "••••••••");
+    $("#rd-told-show").textContent = on ? "Hide" : "Show";
+    $("#rd-told-show").onclick = () => show(!on);
+    if (on) RD_HIDE = setTimeout(show, 30000, false);
+  };
+  $("#rd-told").hidden = $("#rd-told-btns").hidden = !text;
+  $("#rd-told-show").hidden = !secret;
+  show(false);
 }
+$("#rd-told-close").addEventListener("click", () => rdTell());
 const rdUser = (body) => api("/api/radius/users", { body });
 
 $("#rd-refresh").addEventListener("click", (e) => busy(e.target, loadRadius).catch(() => {}));
@@ -57,7 +68,8 @@ $("#rd-add-btn").addEventListener("click", async (e) => {
   const r = await busy(e.target, () => rdUser({ name, new: true, kind: kind === "dialup" ? kind : "maintainer", level: kind === "viewer" ? 1 : 15,
     password: $("#rd-pw").value, note: $("#rd-note").value, expires: days ? Math.floor(Date.now() / 1000) + days * 86400 : 0 })).catch(() => null);
   if (!r) return;
-  rdTell(`${name}   password: ${r.password}${kind === "dialup" ? "" : "\nIt isn't shown again."}`);
+  if (r.password) rdTell(`${name}   password: {}${kind === "dialup" ? "" : "\nIt can't be looked up again after you close this."}`, r.password);
+  else rdTell(`${name} is added, with the password you typed.`);
   $("#rd-name").value = $("#rd-pw").value = "";
   await loadRadius();
 });
@@ -65,7 +77,9 @@ $("#rd-c-add").addEventListener("click", async (e) => {
   const address = $("#rd-c-addr").value.trim();
   const r = await busy(e.target, () => api("/api/radius/clients", { body: { address, name: $("#rd-c-name").value, kind: $("#rd-c-kind").value, secret: $("#rd-c-secret").value } })).catch(() => null);
   if (!r) return;
-  rdTell(`${address}   shared secret: ${r.secret}\nIt isn't shown again. Ports: 1812/1813, or 1645/1646 for old gear.`);
+  const ports = "Ports: 1812/1813, or 1645/1646 for old gear.";
+  if (r.secret) rdTell(`${address}   shared secret: {}\nIt can't be looked up again after you close this. ${ports}`, r.secret);
+  else rdTell(`${address} is added, with the secret you typed. ${ports}`);
   $("#rd-c-addr").value = $("#rd-c-name").value = $("#rd-c-secret").value = "";
   await loadRadius();
 });
@@ -88,14 +102,14 @@ $("#tab-radius").addEventListener("click", async (e) => {
   const run = (f) => busy(e.target, f).catch(() => null);
   if (what === "show") {
     const r = await run(() => api("/api/radius/users/" + encodeURIComponent(name)));
-    if (r) rdTell(`${name}   password: ${r.password}`);
+    if (r) rdTell(`${name}   password: {}`, r.password);
     return;
   }
   let r = null;
   if (what === "reset") {
     if (!confirm(`Give ${name} a new password? The old one stops working.`)) return;
     r = await run(() => rdUser({ name, password: "" }));
-    if (r) rdTell(`${name}   password: ${r.password}`);
+    if (r) rdTell(`${name}   password: {}`, r.password);
   } else if (what === "enable" || what === "disable") {
     r = await run(() => rdUser({ name, disabled: what === "disable" }));
   } else if (what === "remove") {

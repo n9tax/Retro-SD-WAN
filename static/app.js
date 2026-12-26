@@ -1300,7 +1300,7 @@ $("#spe-apply").addEventListener("click", (e) =>
     if (desc !== (p.name || "")) set.description = desc;
     if (!Object.keys(set).length) return toast("no changes on " + port);
     const r = await api("/api/switch/port", { body: { port, set } });
-    toast(r.errors?.length ? port + ": errors — see console" : port + " updated",
+    toast(r.errors?.length ? port + ": errors — see console" : port + " updated" + shutNote(r),
           !!r.errors?.length);
     if (r.trunks_updated?.length)
       toast(`vlan ${set.vlan} also allowed on trunk ${r.trunks_updated.join(", ")}`);
@@ -1362,7 +1362,7 @@ $("#rie-apply").addEventListener("click", (e) =>
                  description: $("#rie-desc").value.trim(),
                  shutdown: !en };
     const r = await api("/api/ethernet/apply", { body: op });
-    toast(r.errors?.length ? name + ": errors" : name + " updated", !!r.errors?.length);
+    toast(r.errors?.length ? name + ": errors" : name + " updated" + shutNote(r), !!r.errors?.length);
     $("#rtr-if-edit").hidden = true;
     await loadRouterIfs();
   })
@@ -1770,6 +1770,7 @@ $("#sec-pw-apply").addEventListener("click", (e) =>
       what.local_user = { name: $("#sec-user").value.trim(),
                           password: $("#sec-userpw").value };
     secOut(await api("/api/security/apply", { body: { section: "passwords", what } }));
+    ["#sec-enable", "#sec-vty", "#sec-con", "#sec-userpw"].forEach((s) => { $(s).value = ""; });
     await loadSecurity();
   })
 );
@@ -2069,7 +2070,7 @@ $("#ei-apply").addEventListener("click", (e) =>
       op.mask = $("#ei-mask").value.trim() || "255.255.255.0";
     }
     const r = await api("/api/ethernet/apply", { body: op });
-    toast(r.errors.length ? "applied with errors" : "interface updated", !!r.errors.length);
+    toast(r.errors.length ? "applied with errors" : "interface updated" + shutNote(r), !!r.errors.length);
     $("#eth-editor").hidden = true;
     await loadEthernet();
   })
@@ -2106,6 +2107,7 @@ function swRow(p, idx) {
 async function loadSwitch() {
   const d = await api("/api/switch/overview");
   SW_PORTS = d.ports;
+  if (document.activeElement !== $("#sw-shutmsg")) $("#sw-shutmsg").value = d.shut_message;
   renderSwitchTable();
   $("#swvlan-table tbody").innerHTML = d.vlans.map((v) => `<tr>
     <td>${v.id}</td><td>${v.name}</td><td>${v.status}</td>
@@ -2135,6 +2137,14 @@ function renderSwitchTable() {
 }
 $("#sw-filter").addEventListener("input", renderSwitchTable);
 $("#sw-refresh").addEventListener("click", (e) => busy(e.target, loadSwitch));
+$("#sw-shutmsg-save").addEventListener("click", (e) => busy(e.target, async () => {
+  const r = await api("/api/settings", { body: { port_shut: { message: $("#sw-shutmsg").value } } });
+  const m = $("#sw-shutmsg").value = r.settings.port_shut.message;
+  toast(m ? `shut ports get "${m}" from now on` : "shutting a port leaves its description alone now");
+}).catch(() => {}));
+// after shutting or enabling a port, when that changed its description
+const shutNote = (r) => r.described == null || r.errors?.length ? ""
+  : r.described ? `, description is now "${r.described}"` : ", description cleared";
 
 async function applySwitchPort(idx, btn) {
   const p = SW_PORTS[idx];
@@ -2165,7 +2175,7 @@ async function applySwitchPort(idx, btn) {
     const r = await api("/api/switch/port", { body: { port: p.port, set } });
     toast(r.errors.length
       ? p.port + ": errors — " + r.errors.map((x) => x.output).join("; ")
-      : p.port + " updated", !!r.errors.length);
+      : p.port + " updated" + shutNote(r), !!r.errors.length);
     if (r.trunks_updated?.length)
       toast(`vlan ${set.vlan} also allowed on trunk ${r.trunks_updated.join(", ")}`);
     await loadSwitch();

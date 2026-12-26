@@ -8,6 +8,7 @@ import re
 import threading
 import time
 
+from . import hide
 from .transport import SerialTransport, TelnetTransport, SSHTransport
 
 # Matches the tail of the buffer when the router is sitting at a prompt.
@@ -361,13 +362,18 @@ class RouterSession:
                     line = line.strip()
                     if not line or line.startswith("!"):
                         continue
+                    shown = hide.command(line)
                     try:
                         out = self._exec_raw(line, timeout=timeout)
+                    except RouterError as e:
+                        if shown == line:
+                            raise
+                        raise RouterError(f"no answer to '{shown}'") from None      # it quotes the echo
                     except (ConnectionError, OSError) as e:
                         # mid-apply drop: don't blind-retry config lines —
                         # report cleanly so the user re-checks and re-applies
                         raise RouterError(
-                            f"connection lost while applying '{line}' — "
+                            f"connection lost while applying '{shown}' — "
                             f"lines before it are in; verify and re-apply "
                             f"({e})") from e
                     results.append({"command": line, "output": out})

@@ -235,23 +235,45 @@ def _int_state(node, name):
 
 # ---------------- labels ----------------
 
-def _label(old, cid, limit):
-    """The ID in front, whatever else the description said after it."""
-    rest = " ".join(ID_RE.sub("", old).split()).strip(" -")
-    return f"{cid} {rest}".strip()[:limit].rstrip()
+SPARE = "spare, no cable"
+_TO_RE = re.compile(ID_RE.pattern + r" to [^|]*(\||$)")     # what _label wrote before
 
 
-def labels(node, c, end, codes, resolve):
-    """[{header, want, have, ok}] for one end of a circuit: the T1 or
-    interface, what rides on it, and the dial peers that use it."""
+def _rest(old, to=False):
+    """What a description says besides our own words."""
+    if to:
+        old = _TO_RE.sub("", old)
+        old = "" if old.strip() == SPARE else old
+    return " ".join(ID_RE.sub("", old).split()).strip(" -|")
+
+
+def _label(old, cid, limit, to=""):
+    """The ID in front, then where the cable goes, then whatever else the
+    description said: 101/T1/BELL/INTL to BELL T1 0/3/0 | road case"""
+    rest = _rest(old, bool(to))
+    if to:
+        cid, rest = f"{cid} to {to.replace('|', '/')}", f"| {rest}" if rest else ""
+    return f"{cid} {rest}".strip()[:limit].rstrip(" |")
+
+
+def labels(node, c, end, codes, resolve, places=None):
+    """[{header, want, have, ok, peer}] for one end of a circuit: the T1 or
+    interface, what rides on it, and the dial peers that use it. With the
+    names of the places, a T1 also says which port it is plugged into."""
     port, out = c[end]["port"], []
-    far = c["z" if end == "a" else "a"]["place"]
+    other = c["z" if end == "a" else "a"]
+    far, to = other["place"], ""
+    if places and c["type"] == "T1":
+        to = places.get(far, "?")
+        if other["port"]:
+            to += (" T1 " if far.startswith("dev:") else " ") + other["port"]
 
     def add(header, block, kind, limit):
-        have = _desc(block)
+        have, peer = _desc(block), header.startswith("dial-peer")
         cid = circuit_id(c, codes, kind)
-        out.append({"header": header, "have": have, "want": _label(have, cid, limit),
-                    "ok": cid in have})
+        want = _label(have, cid, limit, "" if peer else to)
+        out.append({"header": header, "have": have, "want": want, "peer": peer,
+                    "ok": cid in have if peer or not to else have == want})
     voice, peers = None, []
     if c["type"] == "T1":
         ctl = _controller(node, port)
@@ -278,10 +300,34 @@ def labels(node, c, end, codes, resolve):
     return out
 
 
-def label_commands(items):
+def spares(node, used):
+    """The same for T1s on no circuit: spare, unless something is up on them
+    or someone wrote a description. `used`: the ports that are on one."""
+    out = []
+    for ctl in node.parsed["controllers"]:
+        port, isdn = ctl["id"], node.live.get("isdn") or {}
+        states = [("down" if node.trunk_down(p) else "up") for p in voice_ports(node, port) if p in isdn]
+        blocks = [(f"controller {ctl['type']} {port}", ctl)]
+        for s in services(node, port):
+            i = s["iface"] and _iface(node, s["iface"])
+            if i:
+                blocks.append((f"interface {i['name']}", i))
+                states.append(_int_state(node, i["name"]) if s["type"] not in ("PRI", "CAS") else None)
+        states = [x for x in states if x]
+        if port in used or "up" in states or (len(blocks) > 1 and not states):
+            continue
+        said = next((r for _, b in blocks if (r := _rest(_desc(b), True))), None)
+        for header, b in blocks:
+            have = _desc(b)
+            want = _rest(have, True) or said or SPARE
+            out.append({"header": header, "have": have, "want": want, "peer": False, "ok": have == want})
+    return out
+
+
+def label_commands(items, peers=True):
     out = []
     for i in items:
-        if not i["ok"]:
+        if not i["ok"] and (peers or not i["peer"]):
             out += [i["header"], f" description {i['want']}", "exit"]
     return out
 
@@ -298,7 +344,9 @@ def rows(circuits, nodes, places, codes, resolve, listed=()):
             node, port = by.get(c[e]["place"]), c[e]["port"]
             if not node:
                 continue
-            for l in labels(node, c, e, codes, resolve):
+            for l in labels(node, c, e, codes, resolve, places):
+                if l["peer"] and c["type"] == "T1":      # only on request
+                    continue
                 row["labels"]["all"] += 1
                 row["labels"]["ok"] += l["ok"]
             if c["type"] == "T1":

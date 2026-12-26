@@ -294,6 +294,13 @@
       <p class="hint">Live state from <span class="mono">show interface status</span> +
         <span class="mono">show power inline</span>. Edit a row and hit its apply button;
         changes go straight to the switch (remember Save to NVRAM when done).</p>
+      <div class="form-row">
+        <label>When a port is shut, put this in its description <input id="sw-shutmsg" maxlength="60" style="width:14em" placeholder="nothing"></label>
+        <button id="sw-shutmsg-save" class="small">Save message</button>
+      </div>
+      <p class="hint">The old description stays behind it (<span class="mono">UNUSED | printer</span>) and comes back
+        when the port is enabled. A description you type yourself wins. Router ports shut from this app get it too.
+        Empty = leave descriptions alone.</p>
       <div class="filter-row">
         <input id="sw-filter" placeholder="filter ports&hellip;">
       </div>
@@ -435,6 +442,8 @@
         gear asks this server at each sign-in.</p>
       <p id="rd-ignored" class="hint" hidden></p>
       <pre id="rd-told" class="mono-block" hidden></pre>
+      <div id="rd-told-btns" class="btn-row" hidden><button id="rd-told-show" class="small">Show</button>
+        <button id="rd-told-close" class="small">Close</button></div>
     </div>
     <div class="panel">
       <h2>People</h2>
@@ -445,7 +454,7 @@
           <option value="dialup">dial in</option>
           <option value="maintainer">manage routers and switches</option>
           <option value="viewer">look at routers and switches</option></select></label>
-        <label>Password <input id="rd-pw" placeholder="empty = made up" style="width:11em" autocomplete="off"></label>
+        <label>Password <input id="rd-pw" type="password" placeholder="empty = made up" style="width:11em" autocomplete="new-password"></label>
         <label>For <select id="rd-days"><option value="0">always</option><option value="1">1 day</option>
           <option value="4">4 days</option><option value="7">a week</option><option value="30">30 days</option></select></label>
         <label>Note <input id="rd-note" placeholder="Friday shift" style="width:11em"></label>
@@ -464,7 +473,7 @@
         <label>Other gear <input id="rd-c-addr" placeholder="192.0.2.1" style="width:9em"></label>
         <label>Name <input id="rd-c-name" style="width:9em"></label>
         <label>For <select id="rd-c-kind"><option value="gear">managing it</option><option value="dialin">dialing in</option></select></label>
-        <label>Shared secret <input id="rd-c-secret" placeholder="empty = made up" style="width:10em" autocomplete="off"></label>
+        <label>Shared secret <input id="rd-c-secret" type="password" placeholder="empty = made up" style="width:10em" autocomplete="new-password"></label>
         <button id="rd-c-add" class="small">Add</button>
       </div>
     </div>
@@ -912,7 +921,8 @@
         <button id="ck-find" class="accent">Find where the T1s go</button>
         <button id="ck-add">+ Add a circuit</button>
         <button class="accent ck-save">Save</button>
-        <button id="ck-labels" title="descriptions with the circuit IDs, for T1s, interfaces and trunk dial peers">Put the IDs on the routers&hellip;</button>
+        <button id="ck-labels" title="descriptions with the circuit ID and the far end, for every T1 and the serial ports behind it">Label the T1s on the routers&hellip;</button>
+        <label title="also put the circuit ID in front of the descriptions of the dial peers"><input type="checkbox" id="ck-peers"> dial peers too</label>
       </div>
       <div id="ck-labels-out"></div>
       <h3>Names for the ends</h3>
@@ -1347,6 +1357,25 @@
       <p class="hint">If you change the passwords the app logs in with, update them on the
         Devices tab right after, or the next reconnect fails.</p>
     </div>
+    <div class="panel" id="ol-panel">
+      <h2>One login for every router and switch</h2>
+      <p class="hint">Gives each device the same local user and password, tries it with a fresh sign-in,
+        and only then deletes every other local user, updates the Devices tab and saves the device's
+        configuration. If the new login doesn't work, that device goes back to the old one. People on the
+        RADIUS tab keep their own sign-in. A Total Control is left out, because its users are also the
+        ones who may dial in.</p>
+      <div class="form-row">
+        <label>User <input id="ol-user" value="admin" style="width:8em" autocomplete="off"></label>
+        <label>Password <input id="ol-pw" type="password" style="width:10em" autocomplete="new-password"></label>
+        <label>Again <input id="ol-pw2" type="password" style="width:10em" autocomplete="new-password"></label>
+        <label class="checkbox"><input id="ol-enable" type="checkbox" checked> the enable secret too</label>
+        <button id="ol-look" class="small">Check the devices</button>
+      </div>
+      <div id="ol-result" hidden>
+        <table id="ol-table"><thead><tr><th></th><th>Device</th><th>Local users now</th><th>What happens</th></tr></thead><tbody></tbody></table>
+        <div class="btn-row"><button id="ol-go" class="accent">Set this login</button></div>
+      </div>
+    </div>
     <div class="panel">
       <h2>SSH</h2>
       <div class="form-row">
@@ -1618,6 +1647,7 @@
 <script src="account.js"></script>
 <script src="tcsettings.js"></script>
 <script src="radius.js"></script>
+<script src="onelogin.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>
