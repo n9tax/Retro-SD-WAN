@@ -1224,6 +1224,7 @@ async function loadSwitchDash() {
       card("PoE draw", watts.toFixed(1) + " W") +
       card("VLANs", d.vlans.length) +
       (errs.length ? card("err-disabled!", errs.map((p) => p.port).join(" ")) : "");
+    setShut(d.port_shut);
     renderSwPortGrid(d.ports);
   } finally {
     swDashBusy = false;
@@ -1299,7 +1300,7 @@ $("#spe-apply").addEventListener("click", (e) =>
     const desc = $("#spe-desc").value.trim();
     if (desc !== (p.name || "")) set.description = desc;
     if (!Object.keys(set).length) return toast("no changes on " + port);
-    const r = await api("/api/switch/port", { body: { port, set } });
+    const r = await api("/api/switch/port", { body: { port, set, keep_old: $("#sw-port-edit .shut-keep").checked } });
     toast(r.errors?.length ? port + ": errors — see console" : port + " updated" + shutNote(r),
           !!r.errors?.length);
     if (r.trunks_updated?.length)
@@ -1314,6 +1315,7 @@ let RTR_IFS = [];
 async function loadRouterIfs() {
   const d = await api("/api/interfaces");
   RTR_IFS = d.interfaces;
+  setShut(d.port_shut);
   $("#rtr-if-panel").hidden = false;
   const ifTiles = d.interfaces.map((i, idx) => {
     const up = i.oper === "up" && !i.shutdown;
@@ -1360,7 +1362,7 @@ $("#rie-apply").addEventListener("click", (e) =>
     if (!en && !confirm(`Shut down ${name}? If the app manages the router through it, you'll cut yourself off.`)) return;
     const op = { action: "iface_update", name,
                  description: $("#rie-desc").value.trim(),
-                 shutdown: !en };
+                 shutdown: !en, keep_old: $("#rtr-if-edit .shut-keep").checked };
     const r = await api("/api/ethernet/apply", { body: op });
     toast(r.errors?.length ? name + ": errors" : name + " updated" + shutNote(r), !!r.errors?.length);
     $("#rtr-if-edit").hidden = true;
@@ -2107,7 +2109,7 @@ function swRow(p, idx) {
 async function loadSwitch() {
   const d = await api("/api/switch/overview");
   SW_PORTS = d.ports;
-  if (document.activeElement !== $("#sw-shutmsg")) $("#sw-shutmsg").value = d.shut_message;
+  setShut(d.port_shut);
   renderSwitchTable();
   $("#swvlan-table tbody").innerHTML = d.vlans.map((v) => `<tr>
     <td>${v.id}</td><td>${v.name}</td><td>${v.status}</td>
@@ -2137,10 +2139,29 @@ function renderSwitchTable() {
 }
 $("#sw-filter").addEventListener("input", renderSwitchTable);
 $("#sw-refresh").addEventListener("click", (e) => busy(e.target, loadSwitch));
+// What happens to a description when its port is shut: one setting, shown here
+// and in the port editors on the dashboard.
+function setShut(s) {
+  if (document.activeElement !== $("#sw-shutmsg")) $("#sw-shutmsg").value = s.message;
+  $$(".shut-keep").forEach((b) => {
+    b.checked = s.keep_old;
+    b.parentElement.title = !s.message ? "Shutting a port leaves its description alone (Switch ports page)"
+      : `Shutting a port writes "${s.message}" in its description. Ticked: the old one stays behind it and comes back later.`;
+  });
+}
+async function saveShut(change) {
+  const r = await api("/api/settings", { body: { port_shut: change } });
+  setShut(r.settings.port_shut);
+  return r;
+}
+$$(".shut-keep").forEach((b) => b.addEventListener("change", () =>
+  saveShut({ keep_old: b.checked }).then((r) => toast(r.settings.port_shut.keep_old
+    ? "shut ports keep the old description from now on" : "shut ports lose the old description from now on"))
+    .catch((x) => { b.checked = !b.checked; toast(x.message, true); })));
 $("#sw-shutmsg-save").addEventListener("click", (e) => busy(e.target, async () => {
-  const r = await api("/api/settings", { body: { port_shut: { message: $("#sw-shutmsg").value } } });
+  const r = await saveShut({ message: $("#sw-shutmsg").value });
   const m = $("#sw-shutmsg").value = r.settings.port_shut.message;
-  toast(m ? `shut ports get "${m}" from now on` : "shutting a port leaves its description alone now");
+  toast(m ? `shut ports get "${m}" from now on, ${r.settings.port_shut.keep_old ? "with" : "without"} the old description` : "shutting a port leaves its description alone now");
 }).catch(() => {}));
 // after shutting or enabling a port, when that changed its description
 const shutNote = (r) => r.described == null || r.errors?.length ? ""
@@ -2172,7 +2193,7 @@ async function applySwitchPort(idx, btn) {
   if (enabled !== (p.status !== "disabled")) set.enabled = enabled;
   if (!Object.keys(set).length) return toast("no changes on " + p.port);
   await busy(btn, async () => {
-    const r = await api("/api/switch/port", { body: { port: p.port, set } });
+    const r = await api("/api/switch/port", { body: { port: p.port, set, keep_old: $("#sw-shutkeep").checked } });
     toast(r.errors.length
       ? p.port + ": errors — " + r.errors.map((x) => x.output).join("; ")
       : p.port + " updated" + shutNote(r), !!r.errors.length);

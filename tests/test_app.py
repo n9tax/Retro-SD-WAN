@@ -308,13 +308,18 @@ def test_switch_ports(c):
     for bad in ("what?", "a | b", "x" * 61):
         assert c.post("/api/settings", json={"port_shut": {"message": bad}}).status_code == 400, bad
     assert ok(c.post("/api/settings", json={"port_shut": {"message": " NOT  IN USE "}}))["settings"]["port_shut"] == \
-        {"message": "NOT IN USE", "earlier": ["UNUSED"]}
+        {"message": "NOT IN USE", "keep_old": True, "earlier": ["UNUSED"]}
+    assert sd(up, True, None, "UNUSED", (), False) == "UNUSED" and sd(up, True, "mine", "UNUSED", (), False) is None
+    assert sd(shut, False, None, "UNUSED", (), False) == long       # shut while they were still kept
+    s = ok(c.post("/api/settings", json={"port_shut": {"keep_old": False}}))["settings"]["port_shut"]
+    assert s == {"message": "NOT IN USE", "keep_old": False, "earlier": ["UNUSED"]}, s
     r = ok(c.post("/api/switch/port", json={"device": "core-sw", "port": "Gi1/0/6", "set": {"enabled": False}}))
     assert r["described"].startswith("NOT IN USE") and r["commands"][1] == " description " + r["described"] and " shutdown" in r["commands"], r
     r = ok(c.post("/api/switch/port", json={"device": "core-sw", "port": "Gi1/0/6", "set": {"enabled": False, "description": "mine"}}))
     assert r["described"] is None and " description mine" in r["commands"], r
-    ok(c.post("/api/settings", json={"port_shut": {"message": "UNUSED"}}))
-    assert ok(c.get("/api/switch/overview?device=core-sw"))["shut_message"] == "UNUSED"
+    ok(c.post("/api/settings", json={"port_shut": {"message": "UNUSED", "keep_old": True}}))
+    assert ok(c.get("/api/switch/overview?device=core-sw"))["port_shut"]["message"] == "UNUSED"
+    assert ok(c.get("/api/interfaces?device=" + VG))["port_shut"]["keep_old"] is True
     print("switch ports OK")
 
 

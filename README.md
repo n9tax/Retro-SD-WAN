@@ -64,7 +64,7 @@ show-floor jobs:
   *Signing in*).
 - **Shut ports** — shutting a switch or router port from the app puts a message of your
   choice (`UNUSED`, set on the switch's port page) in front of its description; enabling it
-  takes the message off again.
+  takes the message off again. Or let it replace the old description.
 - **Voice ports** — see every FXS/FXO/PRI port and which dial peers point at it.
 - **Simulated billing** — pull `show call history voice` over serial or a TCP/IP
   (telnet) connection, dedupe legs into calls in a local SQLite store, rate them

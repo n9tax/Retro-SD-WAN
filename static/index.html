@@ -102,6 +102,7 @@
         <label class="spe-trunk">Allowed <input id="spe-allowed" style="width:9em" placeholder="all or 1,10,2004"></label>
         <label>PoE <select id="spe-poe"><option value=""></option><option>auto</option><option>never</option><option>static</option></select></label>
         <label>Description <input id="spe-desc" style="width:12em"></label>
+        <label class="checkbox"><input class="shut-keep" type="checkbox"> keep it when shut</label>
         <button id="spe-apply" class="accent small">Apply</button>
         <button id="spe-cancel" class="small">Close</button>
       </div>
@@ -113,6 +114,7 @@
         <span class="tag mono" id="rie-name"></span>
         <label class="checkbox"><input id="rie-enabled" type="checkbox"> enabled</label>
         <label>Description <input id="rie-desc" style="width:14em"></label>
+        <label class="checkbox"><input class="shut-keep" type="checkbox"> keep it when shut</label>
         <button id="rie-apply" class="accent small">Apply</button>
         <button id="rie-cancel" class="small">Close</button>
       </div>
@@ -297,9 +299,10 @@
       <div class="form-row">
         <label>When a port is shut, put this in its description <input id="sw-shutmsg" maxlength="60" style="width:14em" placeholder="nothing"></label>
         <button id="sw-shutmsg-save" class="small">Save message</button>
+        <label class="checkbox"><input id="sw-shutkeep" class="shut-keep" type="checkbox"> keep the old description behind it</label>
       </div>
-      <p class="hint">The old description stays behind it (<span class="mono">UNUSED | printer</span>) and comes back
-        when the port is enabled. A description you type yourself wins. Router ports shut from this app get it too.
+      <p class="hint">Ticked: <span class="mono">UNUSED | printer</span>, and the old description comes back when the
+        port is enabled. Not ticked: just <span class="mono">UNUSED</span>, and the old one is gone. A description you type yourself wins. Router ports shut from this app get it too.
         Empty = leave descriptions alone.</p>
       <div class="filter-row">
         <input id="sw-filter" placeholder="filter ports&hellip;">

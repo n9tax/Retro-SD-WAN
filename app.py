@@ -117,7 +117,7 @@ DEFAULT_SETTINGS = {
     "backups": {"enabled": True, "interval_hours": 24, "keep": 100},
     # goes in front of a port's description when it is shut here, and comes
     # off when it is enabled; earlier = messages used before, known ones too
-    "port_shut": {"message": "UNUSED", "earlier": []},
+    "port_shut": {"message": "UNUSED", "keep_old": True, "earlier": []},
     # what the call audit can't read from a config: the circuits between
     # places (router/circuits.py), a short code for each place, and the
     # numbers on phone systems the app doesn't manage. retired = circuit
@@ -1018,7 +1018,7 @@ def api_ethernet_apply():
     dev = req_device("router")
     op, note = dict(request.json or {}), None
     if op.get("action") == "iface_update" and "shutdown" in op:
-        note = _shut_note(dev, op.get("name", ""), bool(op["shutdown"]), op.get("description"))
+        note = _shut_note(dev, op.get("name", ""), bool(op["shutdown"]), op.get("description"), op.get("keep_old"))
         if note is not None:
             op["description"] = note
     cmds = generate_ethernet_commands(op)
@@ -1665,7 +1665,7 @@ def api_switch_overview():
     for p in ports:
         p["neighbor"] = cdp.get(p["port"])
     return jsonify({"ports": ports, "vlans": vlans,
-                    "shut_message": load_settings()["port_shut"]["message"]})
+                    "port_shut": load_settings()["port_shut"]})
 
 
 @app.route("/api/interfaces")
@@ -1705,7 +1705,7 @@ def api_interfaces():
         t1s.append({"id": c["id"], "type": c["type"], "up": up,
                     "pri": bool(c.get("pri_group")),
                     "data_groups": len(c.get("channel_groups", []))})
-    return jsonify({"interfaces": out, "controllers": t1s})
+    return jsonify({"interfaces": out, "controllers": t1s, "port_shut": load_settings()["port_shut"]})
 
 
 # ---------------- dashboard: interface status + traffic ----------------
@@ -2387,13 +2387,15 @@ def api_netmap_layout():
     return jsonify({"ok": True, "count": len(pos)})
 
 
-def _shut_note(dev, port, closing, typed):
-    """The description a port gets for being shut or enabled, or None."""
+def _shut_note(dev, port, closing, typed, keep=None):
+    """The description a port gets for being shut or enabled, or None. keep:
+    what the page showed, as its setting may still be on the way."""
     if not switchmod.PORT_RE.match(port):
         return None                      # refused with a reason further on
     conf = load_settings()["port_shut"]
     running = hub.session(dev).run(f"show running-config interface {port}", timeout=60)
-    return switchmod.shut_description(running, closing, typed, conf["message"], conf["earlier"])
+    return switchmod.shut_description(running, closing, typed, conf["message"], conf["earlier"],
+                                      conf["keep_old"] if keep is None else bool(keep))
 
 
 @app.route("/api/switch/port", methods=["POST"])
@@ -2403,7 +2405,8 @@ def api_switch_port():
     changes = body.get("set", {})
     note = None
     if "enabled" in changes:
-        note = _shut_note(dev, body.get("port", ""), not changes["enabled"], changes.get("description"))
+        note = _shut_note(dev, body.get("port", ""), not changes["enabled"], changes.get("description"),
+                          body.get("keep_old"))
         if note is not None:
             changes = {**changes, "description": note}
     cmds = switchmod.generate_port_commands(body.get("port", ""), changes)
@@ -4344,9 +4347,10 @@ def api_settings():
                 # hang up on devices that were removed or changed
                 stale = [i for i in before if before[i] != after.get(i)]
             elif k == "port_shut":
-                old, new = s[k], switchmod.shut_message((v or {}).get("message"))
+                old = s[k]
+                new = switchmod.shut_message(v.get("message", old["message"]))
                 known = [m for m in [old["message"], *old["earlier"]] if m and m != new]
-                s[k] = {"message": new, "earlier": list(dict.fromkeys(known))[:10]}
+                s[k] = {"message": new, "keep_old": bool(v.get("keep_old", old["keep_old"])), "earlier": list(dict.fromkeys(known))[:10]}
             elif k == "https":
                 continue    # only /api/account/webapp
             elif k in DEFAULT_SETTINGS:

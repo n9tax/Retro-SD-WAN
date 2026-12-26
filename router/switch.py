@@ -180,10 +180,10 @@ def shut_message(text):
     return text
 
 
-def shut_description(running, closing, typed, message, earlier=()):
+def shut_description(running, closing, typed, message, earlier=(), keep_old=True):
     """What a port's description becomes when it is shut or enabled: the
-    message goes in front ("UNUSED | printer") and comes off again. None = as it
-    is. running: `show running-config interface X`; typed: a description given
+    message goes in front ("UNUSED | printer") and comes off again; without
+    keep_old it replaces what was there. None = as it is. running: `show running-config interface X`; typed: a description given
     along with it, which wins; earlier: messages used before this one."""
     have = re.search(r"(?m)^ description (.*?)\s*$", running.replace("\r", ""))
     have = have.group(1) if have else ""
@@ -199,7 +199,7 @@ def shut_description(running, closing, typed, message, earlier=()):
     if closing:
         if not message:
             return None
-        want = f"{message} | {rest}"[:200].rstrip() if rest else message
+        want = f"{message} | {rest}"[:200].rstrip() if rest and keep_old else message
     return want if want != have else None
 
 
