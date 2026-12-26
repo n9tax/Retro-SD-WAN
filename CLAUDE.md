@@ -308,6 +308,20 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   acknowledge; "in service" sent meanwhile reports success and the
   timeslot still goes out afterwards.
 
+## Phone System (role "pbx") — router/pbx.py, static/pbx.js, deploy/asterisk
+- Asterisk 22 on the same machine under `/opt/asterisk` (own build: Debian 13 has no package).
+  A virtual device like UniFi, shown when `/opt/asterisk/etc/asterisk/app` exists.
+- `data/pbx.json` is the record (phone passwords readable, mode 600). `render()` writes
+  `app/pjsip.conf` and `app/extensions.conf`; `change()` loads them, compares the endpoints and
+  the dial plan Asterisk really has, and puts the old files back when they differ.
+- The app talks to it through `asterisk -rx`; its account is in group `asterisk` for that socket.
+- Everything typed is checked in `clean()`: `;`, `[` and `${` mean something in those files. Dial
+  uses `FILTER()` because a `T` pattern lets any character through.
+- Contexts: `pbx-phones` = lines + patterns, `trunk-<id>` = lines only (no loops between routers).
+- Patterns look like IOS but match the WHOLE number. Dial peers made on a router: tags 1600-1699.
+- Routers reach it by `59..$`-style peers; 15.0 has no trusted list, 15.1(2)T and later get us added.
+- An endpoint's `callerid` replaces the caller's number on calls coming in: only set it on phones.
+
 ## RADIUS and AAA — router/radius.py, router/aaa.py
 - Own server in plain Python (PAP, CHAP, Message-Authenticator, accounting);
   no MS-CHAP. dialup users only work through clients of kind "dialin",

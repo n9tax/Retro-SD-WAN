@@ -45,7 +45,9 @@
   <button data-tab="tc" data-roles="tc">Chassis</button>
   <button data-tab="tcusers" data-roles="tc">Dial-in</button>
   <button data-tab="tcset" data-roles="tc">Settings</button>
-  <button data-tab="radius" data-roles="router,switch,unifi,tc">RADIUS</button>
+  <button data-tab="pbxlines" data-roles="pbx">Lines</button>
+  <button data-tab="pbxroutes" data-roles="pbx">Dial Patterns</button>
+  <button data-tab="radius" data-roles="router,switch,unifi,tc,pbx">RADIUS</button>
   <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
   <button data-tab="unifi" data-roles="unifi">Ports &amp; Devices</button>
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
@@ -58,7 +60,7 @@
   <button data-tab="console" data-roles="router,switch,tc">Console</button>
   <button data-tab="config" data-roles="router,switch">Raw Config</button>
   <button data-tab="backups" data-roles="router,switch,unifi,tc">Backups</button>
-  <button data-tab="settings" data-roles="router,switch,unifi,tc">Devices</button>
+  <button data-tab="settings" data-roles="router,switch,unifi,tc,pbx">Devices</button>
 </nav>
 </div>
 
@@ -437,6 +439,71 @@
     </div>
   </section>
 
+  <section id="tab-pbxlines" class="tab">
+    <div class="panel">
+      <h2>Phone System <span id="px-state" class="tc-pill"></span>
+        <button id="px-refresh" class="small">&#8635;</button></h2>
+      <p id="px-sum" class="hint"></p>
+      <p id="px-911" class="hint" hidden>No dial pattern covers 911, so phones registered here can't call it.</p>
+      <pre id="px-told" class="mono-block" hidden></pre>
+      <div id="px-told-btns" class="btn-row" hidden><button id="px-told-show" class="small">Show</button>
+        <button id="px-told-close" class="small">Close</button></div>
+    </div>
+    <div class="panel">
+      <h2>Lines <span class="right"><button id="px-del" class="small danger" disabled>Remove</button></span></h2>
+      <p class="hint">Numbers that live in the phone system. Analog lines stay on the router; a dial
+        pattern reaches all of them at once.</p>
+      <div class="table-scroll"><table id="px-lines"><thead><tr><th><input type="checkbox" id="px-all" title="Select all"></th>
+        <th>Number</th><th>Name</th><th>What</th><th>Status</th><th>From the routers</th><th>Note</th><th></th></tr></thead><tbody></tbody></table></div>
+      <div class="form-row" id="px-form">
+        <label><span id="px-num-l">Numbers</span> <input id="px-num" placeholder="5910 or 5910-5919" style="width:11em" autocomplete="off"></label>
+        <label>Name <input id="px-name" style="width:11em" autocomplete="off"></label>
+        <label>What <select id="px-kind"></select></label>
+        <label id="px-pw-l">Password <input id="px-pw" type="password" placeholder="empty = made up" style="width:11em" autocomplete="new-password"></label>
+        <label>Note <input id="px-note" style="width:11em"></label>
+        <button id="px-add" class="accent small">Add</button>
+        <button id="px-cancel" class="small" hidden>Cancel</button>
+      </div>
+      <div id="px-reach"></div>
+    </div>
+    <div class="panel">
+      <h2>Calls now</h2>
+      <table id="px-calls"><thead><tr><th>Where</th><th>From</th><th>Dialed</th><th>State</th><th>For</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+  <section id="tab-pbxroutes" class="tab">
+    <div class="panel">
+      <h2>Try a number</h2>
+      <div class="form-row">
+        <label>Number <input id="px-try" style="width:11em" autocomplete="off"></label>
+        <label>Dialed from <select id="px-from"></select></label>
+        <button id="px-try-btn" class="accent small">Where does it go?</button>
+        <span id="px-try-out" role="status"></span>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Dial patterns</h2>
+      <p class="hint">Where a phone's call goes when the number isn't a line here. <b>.</b> is any digit,
+        <b>[2-4]</b> a choice, <b>T</b> at the end any more digits. The whole number has to match, and the
+        most exact pattern wins.</p>
+      <table id="px-routes"><thead><tr><th>Pattern</th><th>Goes to</th><th>Drop first</th><th>Put in front</th><th>Note</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="btn-row"><button id="px-r-add" class="small">Add pattern</button>
+        <button id="px-r-save" class="accent small" disabled>Save patterns</button></div>
+    </div>
+    <div class="panel">
+      <h2>Routers</h2>
+      <p class="hint">Each one is a single SIP connection. The address is the one the router sends SIP from.</p>
+      <table id="px-trunks"><thead><tr><th>Name</th><th>Address</th><th>Device</th><th>Status</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="btn-row"><button id="px-t-add" class="small">Add router</button>
+        <button id="px-t-save" class="accent small" disabled>Save routers</button></div>
+    </div>
+    <div class="panel">
+      <h2>Phones may register from</h2>
+      <p class="hint">Networks, one per line, like 192.0.2.0/24. Everyone else is refused.</p>
+      <textarea id="px-nets" rows="3" style="width:18em"></textarea>
+      <div class="btn-row"><button id="px-n-save" class="accent small" disabled>Save networks</button></div>
+    </div>
+  </section>
   <section id="tab-radius" class="tab">
     <div class="panel">
       <h2>RADIUS server <span id="rd-state" class="tc-pill"></span>
@@ -1651,6 +1718,7 @@
 <script src="tcsettings.js"></script>
 <script src="radius.js"></script>
 <script src="onelogin.js"></script>
+<script src="pbx.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

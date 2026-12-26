@@ -45,6 +45,7 @@ from router import hide as hidemod
 from router import history as historymod
 from router import logins as loginsmod
 from router import netmap as netmapmod
+from router import pbx as pbxmod
 from router import radius as radiusmod
 from router import snmp as snmpmod
 from router import traffic as trafficmod
@@ -792,6 +793,9 @@ def api_devices():
                     "role": "unifi", "transport": "api",
                     "connected": True, "hostname": host,
                     "last_refresh": None})
+    if _pbx.available():                     # so does Asterisk, when it's on this machine
+        out.append({"id": "pbx", "name": "Phone System", "role": "pbx", "transport": "local",
+                    "connected": True, "hostname": "Phone System", "last_refresh": None})
     return jsonify({"devices": out,
                     "user": _public_user(g.user)})
 
@@ -807,6 +811,11 @@ def api_state():
                         "transport": "controller API", "summary": None,
                         "version": "", "uptime": "", "last_refresh": None,
                         "options": {}})
+    if dev == "pbx":
+        st = _pbx.status()
+        return jsonify({"connected": st["running"], "role": "pbx", "hostname": "Phone System",
+                        "transport": "Asterisk on this server", "last_error": st["error"],
+                        "summary": None, "version": "", "uptime": "", "last_refresh": None, "options": {}})
     conf = hub.device_conf(dev)
     sess = hub.sessions.get(dev)
     if conf.get("role") == "tc":
@@ -1512,6 +1521,119 @@ def api_dns_lookup():
         "ping": sess.run(f"ping {name} repeat 1", timeout=60),
         "hosts": sess.run("show hosts", timeout=60),
     })
+
+
+# ---------------- phone system (Asterisk on this machine) ----------------
+_pbx = pbxmod.Pbx(os.path.join(DATA_DIR, "pbx.json"),
+                  pbxmod.Asterisk(os.environ.get("RETRO_SDWAN_ASTERISK") or "/opt/asterisk"))
+
+
+def _pbx_log(what):
+    print(f"[phones] {g.user['name'] if g.user else 'someone'} {what}", flush=True)
+
+
+@app.route("/api/pbx")
+def api_pbx():
+    st = _pbx.status()
+    st["kinds"] = pbxmod.KINDS
+    # what to type into a phone: an address, because most can't look up our name
+    st["server"] = load_settings()["app_host"] or (
+        _our_address(st["trunks"][0]["host"]) if st["trunks"] else request.host.rsplit(":", 1)[0])
+    st["devices"] = [{"id": d["id"], "name": d["name"], "host": _dev_host(d)}
+                     for d in load_settings()["devices"] if d.get("role") == "router"]
+    return jsonify(st)
+
+
+def _pbx_new_passwords(lines):
+    """Phones made just now, with what to type into them. Shown once per request."""
+    return [{"ext": l["ext"], "name": l["name"], "password": l["password"]} for l in lines if l["kind"] == "phone"]
+
+
+@app.route("/api/pbx/lines", methods=["POST", "DELETE"])
+def api_pbx_lines():
+    """POST {numbers, ..} adds, POST {ext, ..} changes, DELETE {exts} removes."""
+    b = request.json or {}
+    if request.method == "DELETE":
+        exts = b.get("exts") or []
+        _pbx.remove_lines(exts)
+        _pbx_log(f"removed {auditmod.ranges(exts)}")
+        return jsonify({"ok": True})
+    f = {k: b[k] for k in ("name", "kind", "note", "password", "off", "new_password") if k in b}
+    if b.get("ext"):
+        make = f.get("new_password")
+        if b.get("new_ext"):
+            f["ext"] = b["new_ext"]
+        line = _pbx.edit_line(b["ext"], **f)
+        _pbx_log(f"changed {b['ext']}")
+        # a new number is also a new user name for the phone
+        return jsonify({"ok": True, "phones": _pbx_new_passwords([line]) if make or line["ext"] != b["ext"] else []})
+    f.pop("new_password", None)
+    lines = _pbx.add_lines(b.get("numbers"), **f)
+    _pbx_log(f"added {auditmod.ranges([l['ext'] for l in lines])}")
+    return jsonify({"ok": True, "added": len(lines), "phones": _pbx_new_passwords(lines)})
+
+
+@app.route("/api/pbx/lines/<ext>/password")
+def api_pbx_password(ext):
+    """To type into the phone again."""
+    line = next((l for l in _pbx.read()["lines"] if l["ext"] == ext and l["kind"] == "phone"), None)
+    if not line:
+        return api_error(f"{ext} isn't a phone", 404)
+    return jsonify({"phones": _pbx_new_passwords([line])})
+
+
+@app.route("/api/pbx/setup", methods=["POST"])
+def api_pbx_setup():
+    """{routes, trunks, networks}: each one given replaces the whole list."""
+    parts = {k: v for k, v in (request.json or {}).items() if k in ("routes", "trunks", "networks") and isinstance(v, list)}
+    _pbx.setup(**parts)
+    _pbx_log("changed the " + " and ".join({"trunks": "routers"}.get(k, k) for k in parts))
+    return jsonify({"ok": True})
+
+
+@app.route("/api/pbx/where")
+def api_pbx_where():
+    return jsonify(_pbx.where(request.args.get("number"), request.args.get("from") or "phones"))
+
+
+def _pbx_router(tid, fresh=False):
+    """-> (trunk, device, the router's config as the call audit sees it, our address there)"""
+    t = next((t for t in _pbx.read()["trunks"] if t["id"] == tid), None)
+    if not t:
+        raise ValidationError("unknown router")
+    if not t["device"]:
+        raise ValidationError(f"{t['name']} isn't tied to a device here, so its dial peers can't be read")
+    dev = t["device"]
+    hub.device_conf(dev)
+    if fresh:
+        refresh_state(dev)
+    else:
+        parsed_or_refresh(dev)
+    return t, dev, auditmod.Node(dev, t["name"], hub.dev_state(dev)["raw_config"]), _our_address(t["host"])
+
+
+@app.route("/api/pbx/reach", methods=["GET", "POST"])
+def api_pbx_reach():
+    """Does a router send our lines here? POST {trunk, preview} makes it."""
+    numbers = [l["ext"] for l in _pbx.read()["lines"] if not l["off"]]
+    if request.method == "GET":
+        t, _, node, us = _pbx_router(request.args.get("trunk"))
+        cmds, stuck = pbxmod.peer_commands(node, numbers, us)
+        return jsonify({"trunk": t["id"], "name": t["name"], "us": us, "lines": pbxmod.reach(node, numbers, us),
+                        "commands": cmds, "stuck": stuck})
+    b = request.json or {}
+    t, dev, node, us = _pbx_router(b.get("trunk"), fresh=True)
+    cmds, stuck = pbxmod.peer_commands(node, numbers, us)
+    if b.get("preview") or not cmds:
+        return jsonify({"commands": cmds, "stuck": stuck})
+    if cmds != b.get("commands"):
+        return api_error("the router's config changed since you looked, press the button again", 409)
+    _backups.save(dev, node.raw, keep=int(load_settings()["backups"]["keep"]))
+    _, errors = hub.session(dev).apply_config(cmds)
+    refresh_state(dev)
+    saved = bool(b.get("save")) and not errors and hub.session(dev).save_config()
+    _pbx_log(f"changed the dial peers on {t['name']}")
+    return jsonify({"ok": not errors, "commands": cmds, "errors": errors, "saved": bool(saved)})
 
 
 # ---------------- unified routing (static / EIGRP / RIP / BGP) ----------

@@ -279,6 +279,27 @@ routers and switches. Switch it on in the **RADIUS** tab (admins only). It liste
 The gear needs to reach this machine over the network: with the server down nobody on the
 list can sign in, only the devices' own users.
 
+## Phone System
+
+With Asterisk on the same server, **Phone System** appears in the device list at the top. It holds
+SIP phones and test numbers, and reaches each router over one SIP connection.
+
+- **Lines** — add one number or a whole range (`5910-5919`); every phone gets its own password,
+  which can be read again to type into the phone. The echo test, the test tone and the one that
+  says hello are lines too. The column *From the routers* shows whether a call from there gets
+  here; **Update** shows the dial peers a router still needs, then sends and saves them.
+- **Dial Patterns** — where a phone's call goes when the number isn't a line here, written the
+  Cisco way (`1...`, `[2-4]...`, `7T`), with digits to drop or put in front. One pattern covers
+  all analog lines of a router. **Where does it go?** asks Asterisk itself.
+- **Routers** and **networks** decide who may connect; everyone else is refused. If a router
+  filters SIP with an access list, let this server in there.
+
+Each change is loaded at once and checked. If Asterisk doesn't take it, the old setup goes back.
+A call that came from a router is never passed on to a router, so nothing can go round in circles.
+
+To install it, on a machine with podman and internet: `deploy/asterisk/build.sh`. Then on the
+server: `sudo deploy/asterisk/install.sh asterisk-22.x-debian13.tar.gz`.
+
 ## Call audit
 
 The **Call Audit** tab answers "can everything call everything?". It reads every router,
@@ -355,6 +376,7 @@ router/switch.py     Catalyst port/PoE/VLAN parsing + port config generation
 router/callaudit.py  follows calls across routers on paper (Call Audit tab)
 router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
+router/pbx.py          the phone system: data/pbx.json -> Asterisk's files, loaded and checked
 router/radius.py       the RADIUS server; users in data/radius.json, records in data/radius.sqlite
 router/aaa.py          moves a router's or switch's sign-in to it, with a way back
 router/logins.py       one local login on every device, proven before the old ones go

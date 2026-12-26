@@ -51,7 +51,7 @@ function trState(i) {
 }
 
 // a Total Control and the UniFi controller have no IOS interfaces to read
-const trHas = () => !["unifi", "tc"].includes(deviceRole());
+const trHas = () => !["unifi", "tc", "pbx"].includes(deviceRole());
 
 function renderTrafficCards() {
   const t = TRAFFIC && TRAFFIC.device === DEVICE ? TRAFFIC : null;

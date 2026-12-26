@@ -109,11 +109,12 @@ function applyRoleTabs() {
   if (activeHidden)
     $$("#tabs button").find((b) => b.style.display !== "none")?.click();
   // NVRAM/refresh are Cisco concepts; the controller has neither
-  const cisco = role !== "unifi";
+  const cisco = role !== "unifi" && role !== "pbx";
   $("#btn-refresh").disabled = !cisco || role === "tc";
   $("#btn-save").disabled = !cisco || $("#btn-save").textContent === "working…";
   $("#btn-save").title = role === "tc" ? "HiPer ARC save all + NMC save to NVRAM"
-    : cisco ? "write memory" : "the UniFi controller persists its own config";
+    : cisco ? "write memory" : role === "pbx" ? "the phone system keeps every change by itself"
+    : "the UniFi controller persists its own config";
 }
 
 $("#device-select").addEventListener("change", async (e) => {
@@ -1562,7 +1563,7 @@ function renderLinkEvents(events) {
 async function linkTick() {
   if (LINK_BUSY || !DEVICE || document.hidden) return;
   if (!$("#tab-dashboard").classList.contains("active")) return;
-  if (["unifi", "tc"].includes(deviceRole())) return;   // no IOS interfaces
+  if (["unifi", "tc", "pbx"].includes(deviceRole())) return;   // no IOS interfaces
   LINK_BUSY = true;
   try {
     const d = await api("/api/linkstate?since=" + LINK_CURSOR);

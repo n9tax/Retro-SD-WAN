@@ -1,0 +1,20 @@
+[Unit]
+Description=Asterisk phone server
+After=network-online.target
+Wants=network-online.target
+[Service]
+User=asterisk
+Group=asterisk
+RuntimeDirectory=asterisk
+Environment=LD_LIBRARY_PATH=/opt/asterisk/lib
+ExecStart=/opt/asterisk/sbin/asterisk -f -C /opt/asterisk/etc/asterisk/asterisk.conf
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=8192
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/asterisk/var
+ProtectHome=true
+PrivateTmp=true
+[Install]
+WantedBy=multi-user.target
