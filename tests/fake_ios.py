@@ -588,6 +588,8 @@ def session(c, dev, down):
     try:
         if AUTH:
             c.sendall(b"\r\n\r\nUser Access Verification\r\n\r\nUsername: ")
+        else:
+            c.sendall(f"\r\n{dev}#".encode())       # IOS speaks first
         while True:
             data = c.recv(4096)
             if not data:

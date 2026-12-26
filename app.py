@@ -21,6 +21,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from urllib.parse import quote
 
 from flask import (Flask, g, jsonify, request, send_file, send_from_directory,
@@ -33,6 +34,7 @@ from router.generate import (generate_t1_commands, generate_dial_peer_commands,
                              generate_plar_commands,
                              ValidationError,
                              DS0_SIGNALING_TYPES, PRI_SWITCH_TYPES)
+from router import aaa as aaamod
 from router import auth as authmod
 from router import backup as backupmod
 from router import cabling as cablingmod
@@ -41,6 +43,7 @@ from router import cdr as cdrmod
 from router import circuits as circuitsmod
 from router import history as historymod
 from router import netmap as netmapmod
+from router import radius as radiusmod
 from router import snmp as snmpmod
 from router import traffic as trafficmod
 from router import unifi as unifimod
@@ -57,6 +60,7 @@ from router import dns as dnsmod
 from router import monitor as monitormod
 from router import trunkview as trunkmod
 from router import totalcontrol as tcmod
+from router import tcsettings
 from router import users as usersmod
 from router import confdiff as confdiffmod
 
@@ -575,6 +579,168 @@ def api_users_change(name):
     return jsonify(out)
 
 
+# ---------------- RADIUS: who may dial in and who may into the gear ----------------
+
+_radius_store = radiusmod.Store(os.path.join(DATA_DIR, "radius.json"))
+_radius_log = radiusmod.Log(os.path.join(DATA_DIR, "radius.sqlite"))
+
+
+def _dev_host(d):
+    """The address a device is reached at, or None (serial cable only)."""
+    return next((h for t in (d.get("transport"), "ssh", "telnet") if (h := (d.get(t) or {}).get("host"))), None)
+
+
+def _own_logins(ip, devices=None):
+    """What this app itself signs in to the router at that address with."""
+    return [(d["login_username"], d["login_password"]) for d in devices or load_settings()["devices"]
+            if _dev_host(d) == ip and d.get("login_username") and d.get("login_password")]
+
+
+_radius = radiusmod.Server(_radius_store, _radius_log, own_logins=_own_logins)
+
+
+def _our_address(host):
+    """This machine's address as that device sees it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect((host, 9))
+        return s.getsockname()[0]
+
+
+@app.route("/api/radius")
+def api_radius():
+    last = _radius_log.last_login()
+    have = {c["address"] for c in _radius_store.clients()}
+    return jsonify({
+        "enabled": _radius_store.read()["enabled"], "running": _radius.running, "error": _radius.error,
+        "admin": bool(g.user and g.user.get("admin")),
+        "users": [{**u, "last_login": last.get(u["name"])} for u in _radius_store.users()],
+        "clients": _radius_store.clients(), "ignored": _radius.ignored, **_radius_log.recent(),
+        "chassis": [{"id": d["id"], "name": d["name"], "done": _dev_host(d) in have}
+                    for d in load_settings()["devices"] if d.get("role") == "tc"],
+        "gear": [{"id": d["id"], "name": d["name"], "done": _dev_host(d) in have}
+                 for d in load_settings()["devices"] if d.get("role") in ("router", "switch") and _dev_host(d)]})
+
+
+@app.route("/api/radius/server", methods=["POST"])
+def api_radius_server():
+    if no := _need_admin():
+        return no
+    on = bool((request.json or {}).get("on"))
+    if on:
+        _radius.start()
+        if _radius.error:
+            return api_error(_radius.error, 409)
+    else:
+        _radius.stop()
+    _radius_store.enable(on)
+    print(f"[radius] switched {'on' if on else 'off'} by {g.user['name']}", flush=True)
+    return jsonify({"ok": True})
+
+
+_RADIUS_FIELDS = {"kind", "password", "level", "ip", "idle", "session", "expires", "disabled", "note"}
+
+
+@app.route("/api/radius/users", methods=["POST"])
+def api_radius_users():
+    """{name, new, ..fields}. An empty password is made up; whichever it is comes back once."""
+    if no := _need_admin():
+        return no
+    b = request.json or {}
+    pw = _radius_store.set_user(b.get("name"), new=bool(b.get("new")), **{k: v for k, v in b.items() if k in _RADIUS_FIELDS})
+    print(f"[radius] {g.user['name']} {'added' if b.get('new') else 'changed'} {b.get('name')}", flush=True)
+    return jsonify({"ok": True, "password": pw})
+
+
+@app.route("/api/radius/users/<name>", methods=["GET", "DELETE"])
+def api_radius_user(name):
+    """GET: a dial-up user's password, to read out again."""
+    if no := _need_admin():
+        return no
+    if request.method == "GET":
+        return jsonify({"password": _radius_store.password(name)})
+    _radius_store.remove_user(name)
+    print(f"[radius] {g.user['name']} removed {name}", flush=True)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/radius/clients", methods=["POST", "DELETE"])
+def api_radius_clients():
+    if no := _need_admin():
+        return no
+    b = request.json or {}
+    if request.method == "DELETE":
+        _radius_store.remove_client(b.get("address"))
+        return jsonify({"ok": True})
+    return jsonify({"ok": True, "secret": _radius_store.set_client(b.get("address"), b.get("name"), b.get("kind"), b.get("secret"))})
+
+
+@app.route("/api/radius/chassis", methods=["POST"])
+def api_radius_chassis():
+    """Point a Total Control's HiPer ARC at this server. Its own user list stays
+    in use, so whoever could dial in still can."""
+    if no := _need_admin():
+        return no
+    if not _radius.running:
+        return api_error("switch the RADIUS server on first", 409)
+    dev = req_device("tc")
+    conf = hub.device_conf(dev)
+    host = _dev_host(conf)
+    if not host:
+        return api_error("this chassis has no address (Devices tab)", 400)
+    secret = _radius_store.set_client(host, conf["name"], "dialin")
+    me = _our_address(host)
+    cmds = tcsettings.arc_commands("radius", "", {
+        "set authentication primary_server": me, "set authentication primary_secret": secret, "authentication remote": "ENABLED"})
+    cmds += tcsettings.arc_commands("accounting", "", {
+        "set accounting primary_server": me, "set accounting primary_secret": secret, "primary_accounting_server": "ENABLED"})
+    sess = hub.session(dev)
+    _, errors = sess.apply_config(cmds)
+    saved = not errors and sess.save_config()
+    hide = lambda t: t.replace(secret, "***")           # noqa: E731
+    return jsonify({"ok": bool(saved), "commands": [hide(c) for c in cmds],
+                    "errors": [{"command": hide(e["command"]), "output": hide(e["output"])} for e in errors]})
+
+
+@app.route("/api/radius/gear", methods=["POST"])
+def api_radius_gear():
+    """Move a router's or switch's sign-in here. preview: only show the commands.
+    Nothing is saved on the device: a power cycle still undoes it until then."""
+    if no := _need_admin():
+        return no
+    if not _radius.running:
+        return api_error("switch the RADIUS server on first", 409)
+    b, dev = request.json or {}, req_device("router")
+    conf = hub.device_conf(dev)
+    host, sess = _dev_host(conf), hub.session(dev)
+    known = host in {c["address"] for c in _radius_store.clients()}
+    secret = "SECRET" if b.get("preview") else _radius_store.set_client(host, conf["name"], "gear")
+    p = aaamod.plan(sess.run("show version", timeout=60), sess.run("show running-config", timeout=90), host,
+                    _our_address(host), secret, conf.get("login_username"), conf.get("login_password"))
+    hide = lambda c: re.sub(r"( (?:key|secret)) .*", r"\1 ***", c)          # noqa: E731
+    out = {"commands": [hide(c) for c in p["commands"]]}
+    if b.get("preview"):
+        return jsonify({"ok": True, **out})
+
+    def sign_in():
+        t = int(time.time())
+        fresh = RouterSession(lambda: conf)
+        try:
+            fresh.connect()
+        except RouterError as e:
+            return f"a new sign-in failed: {e}"
+        finally:
+            fresh.disconnect()
+        if any(l["ok"] and l["client"] == conf["name"] and l["t"] >= t for l in _radius_log.recent(20)["logins"]):
+            return None
+        why = _radius.ignored.get(host, {}).get("why")
+        return "the device didn't ask the RADIUS server" + (f" properly: {why}" if why else "; can it reach this machine?")
+    r = aaamod.apply(sess, p, sign_in)
+    if not r["ok"] and not known:
+        _radius_store.remove_client(host)
+    print(f"[radius] {g.user['name']}: {conf['name']} {'now asks RADIUS' if r['ok'] else 'NOT moved: ' + r['error']}", flush=True)
+    return jsonify({**out, **r})
+
+
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
@@ -1037,6 +1203,125 @@ def api_tc_timeslot():
                              b.get("ts"), b.get("action"))
     _tc_watch(dev).timeslot_changed(int(b["span_entity"]), int(b["ts"]))
     return jsonify({"ok": True, "note": note})
+
+
+# Every setting of the chassis: the cards' over SNMP, the ARC's on its command
+# line. router/tcsettings.py knows them all.
+
+_tc_parts = {}         # NMC address -> what tcsettings.parts() found
+
+
+def _tc_have(nmc, again=False):
+    if again or nmc.host not in _tc_parts:
+        _tc_parts[nmc.host] = tcsettings.parts(nmc)
+    return _tc_parts[nmc.host]
+
+
+@contextmanager
+def _tc_quiet(dev):
+    """The background modem reader waits while the NMC has work to do."""
+    watch = _tc_watch(dev)
+    if watch:
+        watch.paused = True
+    try:
+        yield
+    finally:
+        if watch:
+            watch.paused = False
+
+
+@app.route("/api/tc/settings")
+def api_tc_settings():
+    """Without a page: which pages there are and the parts each is about."""
+    dev = req_device("tc")
+    page, inst = request.args.get("page"), request.args.get("inst", "")
+    run = lambda c: hub.session(dev).run(c, timeout=45)          # noqa: E731
+    if page in tcsettings.CATALOG:
+        table = request.args.get("table")
+        with _tc_quiet(dev):
+            return jsonify(tcsettings.read_table(_tc_nmc_required(dev), page, inst, table) if table
+                           else tcsettings.read(_tc_nmc_required(dev), page, inst))
+    if page in tcsettings.ARC_LISTS:
+        title, show, _, _ = tcsettings.ARC_LISTS[page]
+        return jsonify({"title": title, "output": run(show), "add": tcsettings.list_fields(page),
+                        "delete": tcsettings.list_fields(page, "delete")})
+    if page:
+        return jsonify(tcsettings.arc_read(run, page, inst))
+    out = {"pages": [], "error": None}
+    nmc = _tc_nmc(dev)
+    if nmc:
+        try:
+            have = _tc_have(nmc, again=bool(request.args.get("fresh")))      # 12 s to ask
+            for k, p in tcsettings.CATALOG.items():
+                out["pages"].append({"id": k, "title": p["title"], "kind": "card",
+                                     "parts": tcsettings.instances(k, have)})
+        except tcmod.TcError as e:
+            out["error"] = str(e)
+    names = {}
+    try:
+        names["user"] = [u["name"] for u in tcmod.parse_users(run("list users"))]
+        for key, cmd in (("ports", "list modem_groups"), ("lan", "list ip networks")):
+            t = tcmod.parse_table(run(cmd))
+            names[key] = [r[0] for r in t["rows"] if r and r[0]]
+    except (tcmod.TcError, RouterError) as e:
+        out["error"] = out["error"] or str(e)
+    for k, (title, _, _) in tcsettings.ARC_PAGES.items():
+        out["pages"].append({"id": k, "title": title, "kind": "arc",
+                             "parts": [[n, n] for n in names.get(k, [])] if k in ("user", "ports", "lan") else [["", ""]]})
+    for k, v in tcsettings.ARC_LISTS.items():
+        out["pages"].append({"id": k, "title": v[0], "kind": "list", "parts": [["", ""]]})
+    return jsonify(out)
+
+
+@app.route("/api/tc/settings", methods=["POST"])
+def api_tc_settings_post():
+    """{page, insts: [..], set: {id: value}} -> what each part made of it.
+    A card keeps the change until it restarts, unless saved after."""
+    dev = req_device("tc")
+    b = request.json or {}
+    page, insts, changes = b.get("page"), b.get("insts") or [""], b.get("set") or {}
+    if page in tcsettings.CATALOG:
+        with _tc_quiet(dev):
+            res = tcsettings.write(_tc_nmc_required(dev), page, insts, changes)
+        return jsonify({"ok": all(r["ok"] for r in res), "results": res})
+    cmds = tcsettings.arc_commands(page, insts[0], changes)
+    sess = hub.session(dev)
+    results, errors = sess.apply_config(cmds)
+    kept = [] if errors else tcsettings.arc_unchanged(lambda c: sess.run(c, timeout=45), page, insts[0], changes)
+    if not errors:
+        errors += [{"command": n, "output": "the ARC said yes but still shows the old value"} for n in kept]
+        if not sess.save_config():
+            errors.append({"command": "save all", "output": "refused"})
+    show = [re.sub(r"(_secret) .*", r"\1 ***", c) for c in cmds]
+    return jsonify({"ok": not errors, "commands": show,
+                    "errors": [{**e, "command": re.sub(r"(_secret) .*", r"\1 ***", e["command"])} for e in errors]})
+
+
+@app.route("/api/tc/settings/action", methods=["POST"])
+def api_tc_settings_action():
+    """save | restore | factory | refresh | restart a card or a template."""
+    dev = req_device("tc")
+    b = request.json or {}
+    nmc = _tc_nmc_required(dev)
+    with _tc_quiet(dev):
+        tcsettings.action(nmc, b.get("page"), str(b.get("inst", "")), b.get("action"))
+    return jsonify({"ok": True})
+
+
+@app.route("/api/tc/lists", methods=["POST"])
+def api_tc_lists_post():
+    dev = req_device("tc")
+    b = request.json or {}
+    return _tc_apply(dev, [tcsettings.list_command(b.get("list"), b.get("action"), b.get("values"))], save=True)
+
+
+@app.route("/api/tc/clock", methods=["POST"])
+def api_tc_clock():
+    dev = req_device("tc")
+    sess = hub.session(dev)
+    with _tc_quiet(dev):
+        tcsettings.set_clocks(lambda c: sess.run(c), _tc_nmc(dev))
+    return jsonify({"ok": True})
 
 
 @app.route("/api/tc/save", methods=["POST"])
@@ -4043,4 +4328,7 @@ if __name__ == "__main__":
     _autopoll.start()
     _collector.start()
     _backup_scheduler.start()
+    if _radius_store.read()["enabled"]:
+        _radius.start()
+        print("RADIUS server: " + (_radius.error or "on"), flush=True)
     app.run(host=host, port=port, threaded=True, ssl_context=ctx)

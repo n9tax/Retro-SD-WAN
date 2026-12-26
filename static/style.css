@@ -485,6 +485,15 @@ tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
 .tc-mdm.online .ch { color: #03210e; }
 .tc-mdm.busy { border-color: var(--accent); color: var(--accent); }
 .tc-mdm.out, .tc-mdm.fault { border-color: var(--red); color: var(--red); }
+.tcs-bar { position: sticky; top: 0; z-index: 2; background: var(--panel, #1c1c1c); padding: 8px 0; align-items: center; }
+.tcs-check { display: flex; flex-direction: row; align-items: center; gap: 4px; }
+.tcs-group { margin: 8px 0; }
+.tcs-group summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+.tcs-table td { vertical-align: middle; }
+.tcs-table td:first-child { width: 22em; }
+.tcs-table thead ~ tbody td:first-child { width: 2em; }
+.tcs-table select, .tcs-table input { max-width: 20em; width: 100%; }
+.tcs-edited td:first-child { color: var(--accent); font-weight: 700; }
 .slot.tc-out { background: #3a1d1d; border-color: var(--red); color: #f2c0c0; }
 @media (max-width: 900px) {
   .tc-slots { grid-template-columns: repeat(6, minmax(0, 1fr)); }

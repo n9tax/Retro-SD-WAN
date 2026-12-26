@@ -9,6 +9,7 @@ own HTTP API:
 - passwords never reach the browser, and saving the masked form keeps them;
 - the stored map: discovered once, kept, offline gear stays on it.
 """
+import atexit
 import json
 import os
 import subprocess
@@ -21,6 +22,7 @@ import sandbox                                   # noqa: E402
 PORT = 27001
 fake = subprocess.Popen([sys.executable, os.path.join(sandbox.HERE, "fake_ios.py"), str(PORT),
                          "--down", "BARN-RT"], stdout=subprocess.PIPE, text=True)
+atexit.register(fake.kill)           # also when something below fails
 DEVS = json.loads(fake.stdout.readline())
 VG = "bell-vg"
 sandbox.config({"devices": DEVS, "backups": {"enabled": False},
@@ -187,6 +189,28 @@ def test_sign_in():
     for r in (sam.post("/api/users", json={"name": "x"}), sam.post("/api/users/joe", json={"reset": True}),
               sam.post("/api/users/sam", json={"admin": True}), sam.delete("/api/users/joe")):
         assert r.status_code == 403, r.data
+    # RADIUS: an admin makes the users, others only see who there is, and no secret shows
+    pw1 = ok(c.post("/api/radius/users", json={"name": "caller", "new": True, "kind": "dialup"}))["password"]
+    pw2 = ok(c.post("/api/radius/users", json={"name": "tech", "new": True, "kind": "maintainer"}))["password"]
+    sec = ok(c.post("/api/radius/clients", json={"address": "192.0.2.1", "name": "gw", "kind": "gear"}))["secret"]
+    for r in (sam.post("/api/radius/users", json={"name": "x", "new": True, "kind": "dialup"}), sam.get("/api/radius/users/caller"),
+              sam.delete("/api/radius/users/caller"), sam.post("/api/radius/server", json={"on": True}),
+              sam.post("/api/radius/clients", json={}), sam.post("/api/radius/chassis", json={"device": "x"}),
+              sam.post("/api/radius/gear", json={"device": VG})):
+        assert r.status_code == 403, r.data
+    for who in (sam, c):
+        text = who.get("/api/radius").get_data(as_text=True)
+        assert '"tech"' in text and not any(x in text for x in (pw1, pw2, sec, "scrypt")), text
+    assert ok(c.get("/api/radius/users/caller"))["password"] == pw1 and ok(c.get("/api/radius/users/tech"))["password"] is None
+    assert c.post("/api/radius/users", json={"name": "caller", "new": True, "kind": "dialup"}).status_code == 400
+    gear = [{"transport": "ssh", "ssh": {"host": "192.0.2.5"}, "telnet": {"host": "192.0.2.6"}, "login_username": "app", "login_password": "p1"},
+            {"transport": "telnet", "telnet": {"host": "192.0.2.6"}, "login_username": "app", "login_password": "p2"},
+            {"transport": "telnet", "telnet": {"host": "192.0.2.6"}, "login_username": "", "login_password": "p3"},
+            {"transport": "serial", "serial": {"port": "x"}, "login_username": "app", "login_password": "p4"}]
+    assert A._own_logins("192.0.2.5", gear) == [("app", "p1")] and A._own_logins("192.0.2.6", gear) == [("app", "p2")]
+    assert A._own_logins("127.0.0.1") == [] and A._dev_host(DEVS[0]) == "127.0.0.1" and A._dev_host(gear[3]) is None
+    assert c.post("/api/radius/gear", json={"device": VG, "preview": True}).status_code == 409      # server is off
+    ok(c.delete("/api/radius/users/caller"))
     # changing a password signs that user's other browsers out, nobody else's
     A._login_limiter.clear("ip:127.0.0.1")
     sam2 = new()

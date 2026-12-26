@@ -254,21 +254,29 @@ class RouterSession:
         # The device (and so its hostname/prompt) may have changed.
         self._prompt_re = None
 
-        # Drain anything stale, then poke the line.
-        for _ in range(20):
-            if not self.transport.read_available():
-                break
-        self._write(b"\r")
+        asks = lambda t: (self._find_prompt(t)[1]                       # noqa: E731
+                          or re.search(r"[UuPp](sername|assword):\s*$", t[-80:]))
+        name, greeting = getattr(self.transport, "name", ""), ""
+        if name == "telnet":
+            # It speaks first. An early Enter would be an empty password to
+            # a router with AAA, and ours would then go out twice.
+            try:
+                greeting = self._read_until(asks, 3)
+            except RouterError:
+                pass
+        if not greeting:
+            # Drain anything stale, then poke the line.
+            for _ in range(20):
+                if not self.transport.read_available():
+                    break
+            self._write(b"\r")
 
         sent_enable = False
-        first = getattr(self.transport, "name", "") == "ssh"
+        first = name == "ssh"
         for _attempt in range(8):
             # over ssh the first answer only comes after key exchange + login
-            text = self._read_until(
-                lambda t: self._find_prompt(t)[1]
-                or re.search(r"[UuPp](sername|assword):\s*$", t[-80:]),
-                timeout=SSH_FIRST_PROMPT if first else 10)
-            first = False
+            text = greeting or self._read_until(asks, timeout=SSH_FIRST_PROMPT if first else 10)
+            first, greeting = False, ""
             tail = text[-160:]
             if re.search(r"[Uu]sername:\s*$", tail):
                 if not cfg.get("login_username"):

@@ -44,6 +44,8 @@
   <button data-tab="ivr" data-roles="router">IVR / Audio</button>
   <button data-tab="tc" data-roles="tc">Chassis</button>
   <button data-tab="tcusers" data-roles="tc">Dial-in</button>
+  <button data-tab="tcset" data-roles="tc">Settings</button>
+  <button data-tab="radius" data-roles="router,switch,unifi,tc">RADIUS</button>
   <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
   <button data-tab="unifi" data-roles="unifi">Ports &amp; Devices</button>
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
@@ -422,6 +424,82 @@
       <div id="tc-spans"></div>
       <p class="hint">Click a timeslot to busy it out or return it to service.
         Soft busy-out waits for the call to end; hard drops it now.</p>
+    </div>
+  </section>
+
+  <section id="tab-radius" class="tab">
+    <div class="panel">
+      <h2>RADIUS server <span id="rd-state" class="tc-pill"></span>
+        <button id="rd-switch" class="small"></button> <button id="rd-refresh" class="small">&#8635;</button></h2>
+      <p class="hint">One list of people for the dial-in modems and for the routers and switches. The
+        gear asks this server at each sign-in.</p>
+      <p id="rd-ignored" class="hint" hidden></p>
+      <pre id="rd-told" class="mono-block" hidden></pre>
+    </div>
+    <div class="panel">
+      <h2>People</h2>
+      <table id="rd-users"><thead><tr><th>Name</th><th>May</th><th>Note</th><th>Until</th><th>Last sign-in</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="form-row" id="rd-add">
+        <label>Name <input id="rd-name" style="width:9em" autocomplete="off"></label>
+        <label>May <select id="rd-kind">
+          <option value="dialup">dial in</option>
+          <option value="maintainer">manage routers and switches</option>
+          <option value="viewer">look at routers and switches</option></select></label>
+        <label>Password <input id="rd-pw" placeholder="empty = made up" style="width:11em" autocomplete="off"></label>
+        <label>For <select id="rd-days"><option value="0">always</option><option value="1">1 day</option>
+          <option value="4">4 days</option><option value="7">a week</option><option value="30">30 days</option></select></label>
+        <label>Note <input id="rd-note" placeholder="Friday shift" style="width:11em"></label>
+        <button id="rd-add-btn" class="accent small">Add</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Gear that may ask</h2>
+      <table id="rd-clients"><thead><tr><th>Address</th><th>Name</th><th>For</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="form-row" id="rd-gear">
+        <span id="rd-chassis"></span>
+        <label>Router or switch <select id="rd-dev"></select></label>
+        <button id="rd-dev-btn" class="accent small">Set up</button>
+      </div>
+      <div class="form-row" id="rd-gear2">
+        <label>Other gear <input id="rd-c-addr" placeholder="192.0.2.1" style="width:9em"></label>
+        <label>Name <input id="rd-c-name" style="width:9em"></label>
+        <label>For <select id="rd-c-kind"><option value="gear">managing it</option><option value="dialin">dialing in</option></select></label>
+        <label>Shared secret <input id="rd-c-secret" placeholder="empty = made up" style="width:10em" autocomplete="off"></label>
+        <button id="rd-c-add" class="small">Add</button>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Calls</h2>
+      <table id="rd-sessions"><thead><tr><th>User</th><th>Where</th><th>From</th><th>Address</th><th>Started</th><th>Lasted</th><th>Down / up</th><th>Ended</th></tr></thead><tbody></tbody></table>
+      <h2>Sign-ins</h2>
+      <table id="rd-logins"><thead><tr><th>When</th><th>User</th><th>Where</th><th>From</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section id="tab-tcset" class="tab">
+    <div class="panel">
+      <h2>Chassis settings <button id="tcs-refresh" class="small">&#8635;</button></h2>
+      <p id="tcs-err" class="hint" hidden></p>
+      <div class="form-row">
+        <label>Page <select id="tcs-page"></select></label>
+        <label id="tcs-part-label">Which <select id="tcs-part"></select></label>
+        <label id="tcs-find-label">Find <input id="tcs-find" type="search" placeholder="switch type" style="width:11em"></label>
+        <label id="tcs-with-label">Show only what differs from <select id="tcs-with"></select></label>
+        <button id="tcs-clock" class="small" title="the ARC's and the management card's">Set the chassis clocks</button>
+      </div>
+      <div id="tcs-bar" class="form-row tcs-bar">
+        <button id="tcs-apply" class="accent small" disabled>Apply</button>
+        <button id="tcs-discard" class="small" disabled>Discard</button>
+        <label id="tcs-all-label" class="tcs-check"><input id="tcs-all" type="checkbox"> <span id="tcs-all-text"></span></label>
+        <button class="small" data-tcs-do="save">Save to card</button>
+        <button class="small" data-tcs-do="refresh" data-pages="template">Give to its modems</button>
+        <button class="small" data-tcs-do="restore" data-pages="t1,template,modem,card">Undo to last save</button>
+        <button class="small danger" data-tcs-do="factory" data-pages="t1,template,modem,card">Factory defaults</button>
+        <button class="small danger" data-tcs-do="restart" data-pages="t1,card">Restart card</button>
+        <span id="tcs-note" class="hint" style="margin:0"></span>
+      </div>
+      <pre id="tcs-result" class="mono-block" hidden></pre>
+      <div id="tcs-body"></div>
     </div>
   </section>
 
@@ -1538,6 +1616,8 @@
 <script src="backups.js"></script>
 <script src="callaudit.js"></script>
 <script src="account.js"></script>
+<script src="tcsettings.js"></script>
+<script src="radius.js"></script>
 <script src="boot.js"></script>
 </body>
 </html>

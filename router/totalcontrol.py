@@ -43,7 +43,7 @@ QUESTION_RE = re.compile(r"(?i)(\(y(es)?/n(o)?\)|\[y(es)?/n(o)?\]|"
 LOGIN_FAIL_RE = re.compile(r"(?i)(login incorrect|invalid login|"
                            r"access denied|authentication failed)")
 # ARC prints nothing on success and `ERROR - <text>` on failure
-ARC_ERROR_RE = re.compile(r"(?im)^\s*(ERROR\b|Invalid|Unknown command|"
+ARC_ERROR_RE = re.compile(r"(?im)^\s*(ERROR\b|CLI - |Invalid|Unknown command|"
                           r"Ambiguous|Incomplete command)")
 # async facility events that can land between command and prompt
 EVENT_RE = re.compile(r'^\s*At \d\d:\d\d:\d\d, Facility "')
@@ -528,6 +528,9 @@ OID = {
     "ds0_cmd": f"{E}.28.3.1.4",
     "ds0_force": f"{E}.28.3.1.5",
     "nmc_cmd": f"{E}.2.4.3.0",
+    "card_cmd": f"{E}.26.3.1.1.4",        # HiPer DSP: save, restore, refresh templates
+    "hw_cmd": f"{E}.1.7.1.1.4",           # index = slot: restart a card
+    "hw_force": f"{E}.1.7.1.1.5",
 }
 
 ONLINE = {"onlineOriginate", "onlineAnswer", "onlineModemOnHold"}

@@ -13,6 +13,8 @@ const TAB_LOADERS = {
   dns: loadDns,
   tc: loadTc,
   tcusers: loadTcUsers,
+  tcset: loadTcSettings,
+  radius: loadRadius,
   routing: loadPeers,
   callaudit: loadCallAudit,
   phones: loadPhones,

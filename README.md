@@ -227,7 +227,7 @@ management card (NMC). Add it on the **Devices** tab with the role *Total Contro
 to the ARC's address, plus the NMC's address and its read and write communities. The
 machine running the app needs the net-snmp tools (`sudo apt install snmp`).
 
-Pick the chassis in the dropdown at the top and two tabs appear:
+Pick the chassis in the dropdown at the top and three tabs appear:
 
 - **Chassis** — cards and their code versions, power, fans and temperature, and every modem
   as a tile: who called, from which number, speed and modulation. The first look takes about
@@ -237,6 +237,42 @@ Pick the chassis in the dropdown at the top and two tabs appear:
 - **Dial-in** — who is connected (and a disconnect button), the user accounts and the
   address pools callers get their IP address from. These changes are saved on the ARC
   right away.
+- **Settings** — every setting of the chassis. *Cards*: the T1 lines (ISDN switch type,
+  framing, clocking, timeslots), the modem templates, single modems, the DSP cards and the
+  management card, with the names from 3Com's own manager. *HiPer ARC*: name, time, RADIUS,
+  PPP, prompts, DNS, IP, dial-in ports and users, plus its lists (pools, routes, DNS servers,
+  SNMP communities, syslog).
+  - **Find** filters by name. **Show only what differs from** compares with factory defaults
+    or another card, and *take* copies the other value into the form.
+  - Nothing is sent before **Apply**, which lists the changes first. Each one is read back,
+    so a card that ignores a setting is reported.
+  - A card uses a change at once but forgets it at its next restart unless you press **Save to
+    card**. A few, such as the ISDN switch type, only take effect after **Restart card**
+    (two minutes, and it cuts that card's calls). The ARC saves by itself.
+  - To change all modems of a card, change one template and press **Give to its modems**, or
+    tick *to every modem on this card*.
+
+## RADIUS
+
+A small RADIUS server is built in, so one list of people opens the dial-in modems and the
+routers and switches. Switch it on in the **RADIUS** tab (admins only). It listens on UDP
+1812/1813 and, for old gear, 1645/1646.
+
+- **People** — *dial in* (gets a PPP session on the Total Control), *manage* (full rights on
+  routers and switches) or *look at* them (privilege level 1). One kind never works for the
+  other. Leave the password empty to have one made up, and give show helpers an end date.
+  Dial-in passwords can be read again, because CHAP needs them readable; the others are
+  stored as hashes and shown once.
+- **Set up** a Total Control: points its HiPer ARC here for sign-ins and call records. Its own
+  user list keeps working.
+- **Set up** a router or switch: shows the commands first, then applies them, tries a new
+  sign-in and puts the old way back if that fails. The app's own user on the device stays as
+  the way in when this server is down, and the console keeps asking (or not asking) as before.
+  Press *Save to NVRAM* afterwards.
+- **Calls** and **Sign-ins** show who was on, how long, how much, and why somebody was refused.
+
+The gear needs to reach this machine over the network: with the server down nobody on the
+list can sign in, only the devices' own users.
 
 ## Call audit
 
@@ -309,6 +345,9 @@ router/switch.py     Catalyst port/PoE/VLAN parsing + port config generation
 router/callaudit.py  follows calls across routers on paper (Call Audit tab)
 router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
+router/radius.py       the RADIUS server; users in data/radius.json, records in data/radius.sqlite
+router/aaa.py          moves a router's or switch's sign-in to it, with a way back
+router/tcsettings.py   Total Control: every setting; the cards' come from tc_settings.json
 router/cabling.py    which T1 is plugged into which, from keepalive timing
 router/cdr.py        call-history parsing + SQLite billing store
 router/netmap.py     CDP/LLDP + configs -> map
