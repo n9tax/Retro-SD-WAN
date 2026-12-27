@@ -6,6 +6,7 @@ const mapMerge = (base, mine, theirs) => {
   const fields = (b, m, t) => {            // what I didn't touch comes from them
     const out = { ...t };
     for (const k in m) if (!is(m[k], b?.[k])) out[k] = m[k];
+    for (const k in b) if (!(k in m)) delete out[k];           // I took it away
     return out;
   };
   const byId = (key) => {

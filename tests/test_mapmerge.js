@@ -18,6 +18,9 @@ assert.strictEqual(merge(base, edit((m) => (m.pods[0].prefix = "65")), theirs).p
 r = merge(base, edit((m) => { m.tables.shift(); }), edit((m) => { m.nodes.shift(); m.pods.pop(); }));
 assert.deepStrictEqual([r.tables, r.nodes, r.cables], [[{ id: "u", pod: null, x: 5 }], [{ id: "b", x: 9, jacks: [] }], []]);
 assert.strictEqual(merge(base, edit((m) => (m.tables[0].x = 2)), edit((m) => m.tables.shift())).tables.find((t) => t.id === "t").x, 2);
+const fed = edit((m) => (m.tables[0].fed = "PBX"));
+assert.strictEqual(merge(fed, base, fed).tables[0].fed, undefined);
+assert.strictEqual(merge(base, base, fed).tables[0].fed, "PBX");
 // new things and walls from both sides
 r = merge(base, edit((m) => { m.walls = [[[1, 1], [2, 2]]]; m.tables.push({ id: "n1", pod: null }); }), edit((m) => { m.walls.push([[3, 3], [4, 4]]); m.tables.push({ id: "n2", pod: null }); }));
 assert.deepStrictEqual([r.walls, r.tables.map((t) => t.id)], [[[[3, 3], [4, 4]], [[1, 1], [2, 2]]], ["t", "u", "n2", "n1"]]);

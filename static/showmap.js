@@ -5,6 +5,7 @@ const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelect
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const svg = $("#sm");
 let MAPS = [], MAP = null, LIVE = null;
+let CODE = null, OLD = false;           // which version of this page the server has; OLD: not this one any more
 let EDIT = false, DIRTY = false, TOOL = "select", VIEW = null;
 let SEL = new Set();                    // "t:<id>" table, "p:<id>" pod name, "w:<n>" wall, "x:<n>" text,
                                         // "n:<id>" NID, block or rack, "c:<id>" cable
@@ -42,16 +43,25 @@ function autoNumber(t) {
   const pre = podOf(t)?.prefix;
   return pre && /^\d+$/.test(t.label) ? pre + t.label.replace(/^0+(?=\d)/, "").padStart(2, "0") : "";
 }
-const numberOf = (t) => t.number ?? autoNumber(t);
+const numberOf = (t) => t.number ?? (t.fed ? "" : autoNumber(t));     // fed: its phone hangs on something else, no NID
 const feet = (inches) => {
   const n = Math.round(inches);
   return `${Math.floor(n / 12)}'${n % 12 ? `-${n % 12}"` : ""}`;
 };
 
 // ---------- drawing ----------
+const BUSY = ["ringing", "connected", "offhook", "failed"];
+const linesOf = (t) => [...new Set([numberOf(t), ...(t.lines || [])])].filter(Boolean);
 function tableState(t) {
-  const n = numberOf(t), x = n && LIVE?.numbers[n];
-  if (!n || !LIVE) return { n, cls: "wait", st: "" };
+  const n = numberOf(t);
+  let x = n && LIVE?.numbers[n];
+  if (t.lines) {                          // a phone with several lines shows the busiest
+    const rank = (y) => (y && !y.stale && BUSY.includes(y.state) ? BUSY.indexOf(y.state) : 9);
+    const best = linesOf(t).map((l) => LIVE?.numbers[l]).filter(Boolean).sort((a, b) => rank(a) - rank(b))[0];
+    if (rank(best) < 9 || !n) x = best;
+    if (rank(best) === 9 && !n) return { n, cls: ["fed", best?.line?.device && "plugged", (!best || best.stale || best.state === "wait") && "stale"].filter(Boolean).join(" "), st: t.fed, x: best };
+  } else if (!n && t.fed) return { n, cls: "fed", st: t.fed };
+  if ((!n && !x) || !LIVE) return { n, cls: "wait", st: "" };
   if (!x) return { n, cls: "none", st: "no line" };
   const cls = x.line?.device ? ["plugged", x.state] : [x.state];     // as on the dashboard
   if (x.stale) cls.push("stale");
@@ -62,6 +72,7 @@ function tableState(t) {
 // with the wiring on, a table says which line of which block it gets
 function wiredState(t) {
   const w = WIRED.tables[t.id], n = numberOf(t);
+  if (!w && t.fed) return { n, cls: "fed", st: t.fed };
   return { n, cls: w?.port ? "wired" : "none", st: w?.port ? `${nodeOf(w.block).name}-${w.line}` : "" };
 }
 function tableSvg(t) {
@@ -87,24 +98,29 @@ function tableSvg(t) {
 const nodeOf = (id) => MAP.nodes.find((n) => n.id === id);
 const nodeMap = () => new Map(MAP.nodes.map((n) => [n.id, n]));
 const line = (cls, pts, more = "") => `<polyline class="${cls}" points="${pts.map((p) => p.join(",")).join(" ")}" ${more}/>`;
-const JACK = { red: "R", blue: "B" };
+// where a phone's line meets its table: where somebody put it, else the spot nearest to the NID
+function cordEnd(n, j, t) {
+  const cx = t.x + t.w / 2, cy = t.y + t.h / 2, near = (v, mid, size, edge) => Math.min(mid + size / 2 - edge, Math.max(mid - size / 2 + edge, v));
+  return j.at ? [near(cx + j.at[0], cx, t.w, 2), near(cy + j.at[1], cy, t.h, 2)] : [near(n.x, cx, t.w, 7), near(n.y, cy, t.h, 7)];
+}
 function drawWires() {
-  const box = $("#sm-wires");
-  if (!WIRES) return put(box, "");
+  const box = $("#sm-wires"), under = $("#sm-cables");     // cables run behind the tables, NIDs and blocks sit on top
+  if (!WIRES) { put(under, ""); return put(box, ""); }
   const nodes = nodeMap(), sel = (k) => (SEL.has(k) ? " sel" : "");
-  const layer = (c) => (SEL.has("c:" + c.id) ? 2 : c.kind === "rj21" ? 0 : 1);       // the picked one on top
-  const cables = [...MAP.cables].sort((a, b) => layer(a) - layer(b)).map((c) => {
+  const cables = (list) => list.map((c) => {
     const pts = Wiring.path(c, nodes);
     return line("cable " + c.kind + sel("c:" + c.id), pts) + line("grab", pts, `data-k="c:${esc(c.id)}"`);
-  });
-  const cords = [], byId = new Map(MAP.tables.map((t) => [t.id, t]));
+  }).join("");
+  const top = MAP.cables.filter((c) => SEL.has("c:" + c.id)), rest = MAP.cables.filter((c) => !top.includes(c));   // a picked one comes to the front
+  put(under, cables(rest.filter((c) => c.kind === "rj21")) + cables(rest.filter((c) => c.kind !== "rj21")));
+  const cords = [], ends = [], byId = new Map(MAP.tables.map((t) => [t.id, t]));
   const boxes = MAP.nodes.map((n) => {
     if (n.kind === "nid") n.jacks.forEach((j) => {
       const t = byId.get(j.table);
-      if (!t) return;                     // to the nearest spot on the table, a bit inside
-      const near = (v, lo, size) => Math.min(lo + size - 7, Math.max(lo + 7, v));
-      cords.push(line("cord " + j.on, [[n.x, n.y], [near(n.x, t.x, t.w), near(n.y, t.y, t.h)]]),
-        `<circle class="cordend ${j.on}" cx="${near(n.x, t.x, t.w)}" cy="${near(n.y, t.y, t.h)}" r="2"/>`);
+      if (!t) return;
+      const [x, y] = cordEnd(n, j, t), color = Wiring.color(n, j, WIRED.colors);
+      cords.push(line("cord " + color, [[n.x, n.y], [x, y]]), `<circle class="cordend ${color}" cx="${x}" cy="${y}" r="2"/>`);
+      if (EDIT) ends.push(`<circle class="cordgrip ${color}" data-k="j:${esc(n.id)}:${esc(t.id)}" cx="${x}" cy="${y}" r="5"/>`);
     });
     const [w, h, size] = { nid: [18, 14, 7], block: [30, 32, 10], rack: [44, 24, 11] }[n.kind];
     return `<g class="node ${n.kind}${sel("n:" + n.id)}" data-k="n:${esc(n.id)}"><rect x="${n.x - w / 2}" y="${n.y - h / 2}" width="${w}" height="${h}" rx="2"/>
@@ -113,7 +129,7 @@ function drawWires() {
   });
   const c = EDIT && picked("c").length === 1 && MAP.cables.find((x) => x.id === picked("c")[0]);
   const grips = c ? c.via.map((p, i) => `<circle class="grip" data-k="h:${esc(c.id)}:${i}" cx="${p[0]}" cy="${p[1]}" r="5"/>`) : [];
-  put(box, cables.join("") + cords.join("") + boxes.join("") + grips.join(""));
+  put(box, cables(top) + cords.join("") + boxes.join("") + ends.join("") + grips.join(""));
 }
 let DRAWN = {}, TWICE = new Set();
 const put = (parent, html) => { parent.innerHTML = html; };
@@ -142,7 +158,7 @@ function draw() {
   document.body.classList.toggle("wires", WIRES);
   WIRED = MAP && Wiring.trace(MAP, (t) => numberOf(t) || t.label || "?");
   if (!MAP) {
-    ["#sm-walls", "#sm-tables", "#sm-wires", "#sm-names", "#sm-over"].forEach((s) => put($(s), ""));
+    ["#sm-walls", "#sm-cables", "#sm-tables", "#sm-wires", "#sm-names", "#sm-over"].forEach((s) => put($(s), ""));
     DRAWN = {};
     $("#sm-empty").textContent = "No show map yet. Press Edit, then Import DXF or start drawing.";
     return;
@@ -165,7 +181,8 @@ function onPlan(t) {
   return !w?.port || !LIVE ? null : !!x && x.router === w.router && (!x.where || x.where === w.port);
 }
 function status() {
-  const all = MAP ? MAP.tables.map(tableState) : [], n = (f) => all.filter(f).length;
+  const once = new Set(), fresh = (l) => !once.has(l) && once.add(l);     // three phones on the same line are one call
+  const all = MAP ? MAP.tables.flatMap((t) => (t.lines ? linesOf(t).filter(fresh).map((l) => ({ x: LIVE?.numbers[l], cls: "" })) : [tableState(t)])) : [], n = (f) => all.filter(f).length;
   const is = (s) => (x) => x.x?.state === s;
   const tables = n(is("connected")), many = (k, one, more = one + "s") => `${k} ${k === 1 ? one : more}`;
   if (WIRES && MAP) {
@@ -178,7 +195,7 @@ function status() {
     n(is("offhook")) && `${n(is("offhook"))} off hook`, n(is("failed")) && many(n(is("failed")), "failed call"),
     many(n((x) => x.x?.line?.device), "phone") + " found",
     n((x) => x.cls === "none") && many(n((x) => x.cls === "none"), "table") + " without a line"].filter(Boolean).join(" · ");
-  $("#sm-bad").textContent = WIRES && WIRED?.problems.length ? `${many(WIRED.problems.length, "problem")}: ${WIRED.problems[0]}` : LIVE?.lost || (LIVE?.routers || []).filter((r) => r.error).map((r) => `${r.name} isn't answering`).join(" · ");
+  $("#sm-bad").textContent = OLD ? `This page has been updated: ${DIRTY ? "save, then " : ""}reload it` : WIRES && WIRED?.problems.length ? `${many(WIRED.problems.length, "problem")}: ${WIRED.problems[0]}` : LIVE?.lost || (LIVE?.routers || []).filter((r) => r.error).map((r) => `${r.name} isn't answering`).join(" · ");
   const bar = $("#sm-status").offsetHeight;
   if (bar !== BAR) { BAR = bar; if (FITTED && !DRAG) fit(); }
 }
@@ -233,6 +250,11 @@ async function live() {
     const d = await api("/api/showmap/live?id=" + encodeURIComponent(id));
     if (MAP?.id !== id) return;
     LIVE = d;
+    OLD = d.code !== (CODE ??= d.code);
+    if (OLD && !EDIT && !DIRTY && !DRAG && !document.fullscreenElement) {
+      if (WIRES) localStorage.setItem("retro_wiring", "1");
+      return location.reload();
+    }
   } catch (e) { LIVE = { ...(LIVE || { numbers: {}, routers: [] }), lost: "No connection to Retro SD-WAN: " + e.message }; }
   if (!DRAG) drawTables();
   status();
@@ -252,16 +274,17 @@ const lineName = (w) => (w?.port ? `${nodeOf(w.block).name} line ${w.line} (${w.
 function tableCard(id) {
   const t = MAP.tables.find((x) => x.id === id);
   if (!t) return "";
-  const { n, x, st } = tableState(t), when = (s) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const s = tableState(t), { n, st } = s, x = t.lines && !n ? null : s.x, when = (s) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const l = x?.line, w = WIRED.tables[id];
   const words = { idle: "on hook", offhook: "off the hook", ringing: "ringing", connected: `in a call ${st}`, failed: "the call failed",
     registered: "idle", unregistered: "offline", wait: "asking the router…" };
+  const says = (y) => (y.state === "connected" ? `in a call ${y.direction === "outbound" ? "▶" : "◀"} ${y.peer || "?"}` : words[y.state] || y.state);
   return `<h3>${esc([podOf(t)?.name, t.label && "table " + t.label].filter(Boolean).join(" "))}</h3><table>
-    ${row("Number", n || "none")}${row("Now", x ? words[x.state] || x.state : n ? "no router has this number" : "")}
+    ${row("Number", n || (t.fed ? "" : "none"))}${row("Fed by", t.fed)}${(t.lines || []).map((l) => { const y = LIVE?.numbers[l]; return row("Line " + l, y ? `${says(y)}, ${y.router} ${y.where || ""}` : "no router has this number"); }).join("")}${t.lines && !n ? "" : row("Now", x ? words[x.state] || x.state : n ? "no router has this number" : "")}
     ${row("Phone", l?.device ? `${l.device}, ${l.how === "registered" ? "registered" : (l.how === "heard" ? "found " : "last used ") + when(l.at)}`
       : l ? "nothing found " + when(l.tested) : x?.kind === "analog" ? "not checked yet" : "")}
     ${row("Line", x ? `${x.router} ${x.where || ""}` : "")}${row("Router says", x?.label)}
-    ${WIRES && w ? row("Drawn", lineName(w)) + row("NID", `${nodeOf(w.nid).name}, ${w.on} trunk, jumpers on ${w.pos}`) : ""}
+    ${WIRES && w ? row("Drawn", lineName(w)) + row("NID", `${nodeOf(w.nid).name}, ${w.color} trunk${nodeOf(w.nid).bond ? " (bonded)" : ""}, jumpers on ${w.pos}`) : ""}
     ${WIRES && onPlan(t) === false ? row("To do", x ? "the router has it on another port" : "set it up on the router") : ""}
     ${row("Table", `${feet(Math.max(t.w, t.h))} × ${feet(Math.min(t.w, t.h))}`)}</table>`;
 }
@@ -316,8 +339,8 @@ function chart() {
     return MAP.nodes.indexOf(p.block) - MAP.nodes.indexOf(q.block) || p.first - q.first || p.leg - q.leg; });
   const count = {};
   cat5.forEach((c) => { const k = `${c.kind} ${Wiring.size(c, nodes, MAP.stock) || "?"}'`; count[k] = (count[k] || 0) + 1; });
-  const jacks = (n, k) => { const js = n.jacks.filter((j) => j.on === k); return [0, 1].map((i) => js[i]
-    ? `<td class="${k}">${esc(js[i].pos)}</td><td class="${k}"><b>${esc(num(js[i].table))}</b></td><td class="${k} id">${esc(circuit(WIRED.tables[js[i].table], num(js[i].table)))}</td>` : `<td class="${k}"></td>`.repeat(3)).join(""); };
+  const jacks = (n, k) => { const js = n.jacks.filter((j) => j.on === k), c = Wiring.color(n, { on: k }, WIRED.colors); return [0, 1].map((i) => js[i]
+    ? `<td class="${c}">${esc(js[i].pos)}</td><td class="${c}"><b>${esc(num(js[i].table))}</b></td><td class="${c} id">${esc(circuit(WIRED.tables[js[i].table], num(js[i].table)))}</td>` : `<td class="${c}"></td>`.repeat(3)).join(""); };
   const way = (n, k) => { const { from, to } = plugs(n.id, k), r = from && WIRED.runs[from.id];
     return from ? `<span class="${k}">${k}</span> ${esc(r ? spanOf(r) : "?")}${nodeOf(from.a).kind === "nid" ? " from " + esc(nodeOf(from.a).name) : ""}${to.length ? `, out to ${esc(to.map((c) => nodeOf(c.b).name).join(", "))}` : ""}` : ""; };
   const blocks = MAP.nodes.filter((n) => n.kind === "block").map((b) => {
@@ -331,6 +354,7 @@ function chart() {
     <h1>${esc(MAP.name)}: wiring</h1>
     ${WIRED.problems.length ? `<p class="stop"><b>Not buildable yet:</b> ${WIRED.problems.map(esc).join("; ")}</p>` : ""}
     <p><b>To bring:</b> ${[`${nids.length} NIDs`, ...Object.keys(count).sort().map((k) => `${count[k]} × ${k}`)].map(esc).join(", ")}</p>
+    ${MAP.tables.some((t) => t.fed && !WIRED.tables[t.id]) ? `<p><b>Not on a NID:</b> ${MAP.tables.filter((t) => t.fed && !WIRED.tables[t.id]).map((t) => esc(`${podOf(t)?.name || ""} table ${t.label} (${t.fed})`)).join(", ")}</p>` : ""}
     <h2>NIDs</h2><p>Red is trunk 1, blue is trunk 2. For each phone jack put two jumpers over the number under <i>J</i>, one for ring and one for tip.
     ${nids.some((n) => n.bond) ? "Only NIDs that say so get the BOND TRUNKS jumpers." : "No jumpers on BOND TRUNKS, on any NID."} The label is block, P line, J jumper, number.</p>
     <table class="nids"><tr><th rowspan="2">NID</th><th colspan="6" class="red">Red jacks</th><th colspan="6" class="blue">Blue jacks</th><th rowspan="2">Cables</th>${nids.some((n) => n.note) ? '<th rowspan="2">Note</th>' : ""}</tr>
@@ -432,11 +456,13 @@ function props() {
       <label>Phone number <input data-f="number" value="${esc(t.number ?? "")}" placeholder="${esc(autoNumber(t) || "none")}"></label>
       <p class="hint">${t.number === "" ? "This table has no phone." : "Empty: worked out from the pod."}
         <a href="#" data-act="${t.number === "" ? "auto" : "nophone"}">${t.number === "" ? "Give it one" : "No phone here"}</a></p>
+      ${fedInput(t.fed, t.lines)}
       <label>Length (in) <input data-f="long" type="number" min="6" value="${Math.max(t.w, t.h)}"></label>
       <label>Depth (in) <input data-f="short" type="number" min="6" value="${Math.min(t.w, t.h)}"></label>`;
   } else if (tables.length > 1) {
     const b = boxOf(tables);
     h += `<h3>${tables.length} tables</h3>${pod ? "" : `<label>Pod ${podSelect(same((t) => t.pod || "") || (tables.some((t) => t.pod) ? undefined : ""))}</label>`}
+      ${fedInput(same((t) => t.fed || ""), same((t) => (t.lines || []).join(" ")).split(" "))}
       <p class="hint">${feet(b.r - b.x)} wide, ${feet(b.b - b.y)} deep</p>`;
   }
   if (texts.length === 1) {
@@ -456,6 +482,7 @@ function props() {
   if (TWICE.size) h += `<p class="bad">More than one table has: ${esc([...TWICE].join(", "))}</p>`;
   box.innerHTML = h;
 }
+const fedInput = (v, lines) => `<label title="For a phone that isn't on a NID, for example Merlin. The table then has no number of its own unless you type one.">Fed by <input data-f="fed" value="${esc(v || "")}" placeholder="a NID" maxlength="20"></label>${v ? `<label title="The numbers of the lines on this phone. A call on any of them lights the table.">Its lines <input data-f="lines" value="${esc((lines || []).join(" "))}" placeholder="1001 1002"></label>` : ""}`;
 function nodeProps(n) {
   const name = `<label>Name <input data-f="nodename" value="${esc(n.name)}"></label>`;
   if (n.kind === "rack") return `<h3>Rack</h3>${name}`;
@@ -468,7 +495,7 @@ function nodeProps(n) {
       ["red", "blue"].flatMap((k) => [1, 2, 3, 4].map((p) => `<option value="${k} ${p}" ${j?.on === k && j.pos === p ? "selected" : ""}>${k} ${p}</option>`)).join("")}</select>
       <select data-f="jacktable" data-i="${i}"><option value="">no phone</option>${tables.map((t) => `<option value="${esc(t.id)}" ${j?.table === t.id ? "selected" : ""}>${
         esc(numberOf(t) || t.label || "?")}</option>`).join("")}</select></label>`; }).join("")}
-    <p class="hint">Red is trunk 1, blue trunk 2; the number is where the jumpers go.</p>
+    <p class="hint">Red is trunk 1, blue trunk 2; the number is where the jumpers go. The rings on the tables can be dragged: that's where a phone's line ends. Double-click one to put it back.</p>
     <label>Note <input data-f="note" value="${esc(n.note)}"></label>`;
 }
 function cableProps(c) {
@@ -509,6 +536,8 @@ $("#sm-props").addEventListener("change", (e) => {
     else if (f === "prefix") pod.prefix = v;
     else if (f === "label") t.label = v.slice(0, 12);
     else if (f === "number") t.number = v || null;
+    else if (f === "fed") tables.forEach((x) => { if (v) x.fed = v.slice(0, 20); else { delete x.fed; delete x.lines; } });
+    else if (f === "lines") tables.forEach((x) => { const all = [...new Set(v.match(/[\d*#]+/g) || [])].slice(0, 12); if (all.length) x.lines = all; else delete x.lines; });
     else if (f === "pod") tables.forEach((x) => (x.pod = v || null));
     else if (f === "long" || f === "short") t[(f === "long") === (t.w >= t.h) ? "w" : "h"] = Number(v);
     else if (f === "stock") MAP.stock = [...new Set((v.match(/\d+/g) || []).map(Number).filter((x) => x > 0 && x <= 1000))].sort((a, b) => a - b);
@@ -519,7 +548,7 @@ $("#sm-props").addEventListener("change", (e) => {
     else if (f === "jackline") { const [on, pos] = v.split(" "); Object.assign(node.jacks[i], { on, pos: Number(pos) }); }
     else if (f === "jacktable") {
       if (!v) node.jacks.splice(i, 1);
-      else if (node.jacks[i]) node.jacks[i].table = v;
+      else if (node.jacks[i]) { if (node.jacks[i].table !== v) delete node.jacks[i].at; node.jacks[i].table = v; }
       else {                              // the next free place: two on each trunk
         const n = node.jacks.length, used = (on, pos) => node.jacks.some((j) => j.on === on && j.pos === pos);
         const on = n < 2 ? "red" : "blue", pos = [1, 2, 3, 4].find((p) => !used(on, p) && !(node.bond && (used("red", p) || used("blue", p)))) || 1;
@@ -616,6 +645,7 @@ const ACTS = {
         const mx = t.x + t.w / 2 - cx, my = t.y + t.h / 2 - cy;
         [t.w, t.h] = [t.h, t.w];
         t.x = r(cx - my - t.w / 2); t.y = r(cy + mx - t.h / 2);
+        MAP.nodes.forEach((n) => n.jacks.forEach((j) => { if (j.table === t.id && j.at) j.at = [-j.at[1], j.at[0]]; }));
       });
       MAP.pods.forEach((p) => { if (SEL.has("p:" + p.id)) [p.x, p.y] = [r(cx - (p.y - cy)), r(cy + (p.x - cx))]; });
     });
@@ -846,6 +876,12 @@ svg.addEventListener("pointerdown", (e) => {
       DRAG = { kind: "corner", c, i: Number(i), before: snapshot() };
       return svg.setPointerCapture(e.pointerId);
     }
+    if (key[0] === "j") {                 // where a phone's line meets the table
+      const [, nid, id] = key.split(":"), j = nodeOf(nid).jacks.find((x) => x.table === id);
+      if (twice) return change(() => delete j.at);
+      DRAG = { kind: "cord", j, t: MAP.tables.find((t) => t.id === id), before: snapshot() };
+      return svg.setPointerCapture(e.pointerId);
+    }
     if (twice && key[0] === "c") {
       const c = MAP.cables.find((x) => "c:" + x.id === key), pts = Wiring.path(c, nodeMap());
       const off = (a, b) => {              // how far p is from the piece a-b
@@ -883,6 +919,10 @@ svg.addEventListener("pointermove", (e) => {
     if (!e.altKey) near.forEach(([a, b]) => { if (Math.abs(a - q[0]) < 6 * scale()) q[0] = a; if (Math.abs(b - q[1]) < 6 * scale()) q[1] = b; });
     DRAG.c.via[DRAG.i] = q;
     drawWires();
+  } else if (DRAG.kind === "cord") {
+    const { t, j } = DRAG, half = (v, size) => Math.round(Math.min(size / 2 - 2, Math.max(2 - size / 2, v)));
+    j.at = [half(p[0] - t.x - t.w / 2, t.w), half(p[1] - t.y - t.h / 2, t.h)];
+    drawWires();
   } else if (DRAG.kind === "move") {
     let dx = p[0] - DRAG.p[0], dy = p[1] - DRAG.p[1], guides = "";
     if (!DRAG.moved && Math.hypot(dx, dy) < 4 * scale()) return;
@@ -903,7 +943,7 @@ function drop(e) {
   if (!d) return;
   if (d.kind !== "pan") put($("#sm-over"), "");
   if (d.kind === "pan" && !d.moved && !EDIT) showInfo(d.key, e);
-  if (d.kind === "corner") { changed(d.before); draw(); props(); }
+  if (d.kind === "corner" || d.kind === "cord") { changed(d.before); draw(); props(); }
   if (d.kind === "move" && d.moved) { changed(d.before); draw(); props(); }
   if (d.kind === "lasso") {
     const b = d.box, inside = (x, y) => x >= b.x && x <= b.r && y >= b.y && y <= b.b;

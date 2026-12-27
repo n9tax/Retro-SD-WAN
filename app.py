@@ -4222,13 +4222,19 @@ def api_showmap():
     return jsonify({"maps": _showmaps.list(), "map": _showmaps.get(request.args.get("id"))})
 
 
+def _map_code():
+    """Changes with the page's own files: an open map then knows it's outdated."""
+    return "-".join(str(int(os.path.getmtime(os.path.join(app.static_folder, f))))
+                    for f in ("showmap.html", "showmap.css", "showmap.js", "wiring.js", "mapmerge.js"))
+
+
 @app.route("/api/showmap/live")
 def api_showmap_live():
     m = _showmaps.get(request.args.get("id"))
     if not m:
         return api_error("no such map", 404)
     pods = {p["id"]: p for p in m["pods"]}
-    wanted = {showmapmod.number_of(t, pods) for t in m["tables"]} - {""}
+    wanted = showmapmod.numbers_on(m["tables"], pods)
     got, names = _show_watcher.look(_showmaps.numbers()), {d["id"]: d["name"] for d in load_settings()["devices"]}
     numbers = {}
     for dev, r in got.items():
@@ -4238,7 +4244,7 @@ def api_showmap_live():
     for dev, n, label in _show_watcher.lines() if not all(r and r["at"] for r in got.values()) else []:
         if n in wanted and n not in numbers:            # not read yet
             numbers[n] = {"number": n, "label": label, "state": "wait", "router": names.get(dev), "stale": False}
-    return jsonify({"numbers": numbers, "routers": [
+    return jsonify({"code": _map_code(), "numbers": numbers, "routers": [
         {"name": names.get(d), "error": (r or {}).get("error"), "read": bool(r)} for d, r in got.items()]})
 
 

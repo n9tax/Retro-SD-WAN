@@ -4,6 +4,8 @@ A map is in inches, x to the right and y down:
   {id, name, rev,
    pods:   [{id, name, prefix, x, y}],              x, y: where the name goes
    tables: [{id, x, y, w, h, label, pod, number}],  number None: prefix + label
+            fed (if set): what its phone hangs on instead of a NID, then None means no number
+            lines (with fed): numbers of the lines on that phone; a call on any of them lights the table
    walls:  [[[x, y], ...], ...],                    doors too, arcs as short lines
    texts:  [{x, y, size, text}],
    nodes, cables:  the wiring, see static/wiring.js}
@@ -50,9 +52,16 @@ def prefix_for(name, lines=()):
 def number_of(table, pods):
     if table.get("number") is not None:
         return table["number"]
+    if table.get("fed"):
+        return ""
     prefix = (pods.get(table.get("pod")) or {}).get("prefix")
     label = str(table.get("label") or "")
     return f"{prefix}{int(label):02d}" if prefix and label.isdigit() else ""
+
+
+def numbers_on(tables, pods):
+    """Every number that lights one of these tables."""
+    return ({number_of(t, pods) for t in tables} | {n for t in tables for n in t.get("lines") or []}) - {""}
 
 
 # ---------- checking what the browser sends ----------
@@ -80,6 +89,14 @@ def _one_of(v, what):
     return v
 
 
+def _jack(j):
+    out = {"table": _text(j["table"], 40), "on": _one_of(j["on"], ("red", "blue")), "pos": int(_num(j["pos"], 1, 4))}
+    if j.get("at"):                      # where its line meets the table, from the table's middle
+        x, y = j["at"]
+        out["at"] = [_num(x), _num(y)]
+    return out
+
+
 def _node(n):
     """The rack, a distribution block or a NID."""
     feeds, jacks = n.get("feeds") or [], n.get("jacks") or []
@@ -90,7 +107,7 @@ def _node(n):
     return {"id": _text(n["id"], 40), "kind": _one_of(n["kind"], ("rack", "block", "nid")), "name": _text(n.get("name"), 40),
             "x": _num(n["x"]), "y": _num(n["y"]), "bond": bool(n.get("bond")), "note": _text(n.get("note"), 200),
             "feeds": [{"router": _text(f["router"], 40), "port": _text(f["port"], 16), "count": int(_num(f["count"], 1, 96))} for f in feeds],
-            "jacks": [{"table": _text(j["table"], 40), "on": _one_of(j["on"], ("red", "blue")), "pos": int(_num(j["pos"], 1, 4))} for j in jacks]}
+            "jacks": [_jack(j) for j in jacks]}
 
 
 def check(m):
@@ -106,6 +123,11 @@ def check(m):
                    "h": _num(t["h"], 6, 2400), "label": _text(t.get("label"), 12), "pod": _text(t.get("pod"), 40) or None,
                    "number": None if t.get("number") is None else _digits(t["number"], "a table's number")}
                   for t in lists["tables"]]
+        for t, raw in zip(tables, lists["tables"]):
+            if fed := _text(raw.get("fed"), 20):
+                t["fed"] = fed
+                if lines := [_digits(n, "a line") for n in (raw.get("lines") or [])[:12]]:
+                    t["lines"] = lines
         walls = [[[_num(x), _num(y)] for x, y in w][:2000] for w in lists["walls"]]
         texts = [{"x": _num(t["x"]), "y": _num(t["y"]), "size": _num(t.get("size", 12), 1, 600),
                   "text": _text(t.get("text"), 200)} for t in lists["texts"]]
@@ -194,8 +216,8 @@ class Store:
         out = set()
         for m in self._load()["maps"]:
             pods = {p["id"]: p for p in m["pods"]}
-            out.update(number_of(t, pods) for t in m["tables"])
-        return out - {""}
+            out |= numbers_on(m["tables"], pods)
+        return out
 
 
 # ---------- reading a CAD drawing (DXF, the text kind) ----------

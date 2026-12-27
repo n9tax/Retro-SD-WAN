@@ -50,6 +50,9 @@ body.quiet #sm-top { opacity: 0; pointer-events: none; }
 .tb .lb, .tb .st { fill: var(--dim); }
 .tb .ico { fill: currentColor; color: var(--dim); }
 .tb.none rect { fill: transparent; stroke: var(--dim); stroke-dasharray: 5 4; }
+.tb.fed rect { stroke: var(--dim); }
+.wires .tb.fed rect { fill-opacity: .76; }
+.tb.fed .st { font-weight: 700; }
 .tb.none .nr { fill: var(--dim); font-weight: 400; }
 .tb.registered rect { stroke: var(--green); }
 .tb.plugged rect { fill: var(--plugged); stroke: var(--plugged); }
@@ -82,6 +85,10 @@ body { --rj21: #d9c7a0; --trunk1: #ff4a4a; --trunk2: #4a86ff; }
 .cable.sel { stroke-width: 8; stroke: var(--accent); }
 .grab { stroke: transparent; stroke-width: 9; pointer-events: stroke; cursor: pointer; }
 .cord { stroke-width: 1.2; stroke-dasharray: 3 2; }
+.cordgrip { fill: transparent; stroke-width: 1.2; cursor: move; }
+.cordgrip.red { stroke: var(--trunk1); }
+.cordgrip.blue { stroke: var(--trunk2); }
+.cordgrip:hover { fill: var(--accent); }
 .cordend.red { fill: var(--trunk1); }
 .cordend.blue { fill: var(--trunk2); }
 .node { cursor: pointer; }
@@ -90,7 +97,7 @@ body { --rj21: #d9c7a0; --trunk1: #ff4a4a; --trunk2: #4a86ff; }
 .node text { fill: #14110a; font-family: var(--mono); font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .node.sel rect { stroke-width: 3 !important; }
 .grip { fill: var(--accent); stroke: #000; cursor: move; }
-.tb.wired rect { fill: var(--panel2); stroke: var(--dim); }
+.tb.wired rect { fill: var(--panel2); fill-opacity: .76; stroke: var(--dim); }   /* the cables behind it show a little */
 .tb.wired .st { fill: var(--rj21); font-weight: 700; }
 .wires .pod { opacity: .35; }
 #sm-status .legend.wiring, .wires #sm-status .legend.live { display: none; }

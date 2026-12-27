@@ -20,6 +20,10 @@ const four = tables.slice(0, 4), D = nid("D", [[1, "red", 1], [2, "red", 2], [3,
 r = run([block, D], [cable("1", "blue", "B", "D", 5)], four);
 assert.deepStrictEqual([r.problems, where(r)], [[], { t1: "R1 2/20", t2: "R1 2/21", t3: "R1 2/22", t4: "R1 2/23" }]);
 
+assert.deepStrictEqual([Object.values(r.tables).map((t) => t.color), r.colors], [Array(4).fill("blue"), { D: "blue" }]);     // all on the blue one
+r = run([block, A, C], chain);
+assert.deepStrictEqual(["t1", "t2", "t3", "t4"].map((t) => r.tables[t].color), ["red", "red", "blue", "blue"]);
+
 const wrong = (nodes, cables, text, some) => { const p = run(nodes, cables, some).problems; assert(p.some((x) => x.includes(text)), text + " / " + p.join(" | ")); };
 wrong([block, D], [cable("1", "red", "B", "D", 1), cable("2", "blue", "B", "D", 5)], "would be joined", four);
 wrong([block, { ...D, bond: false }], [cable("1", "red", "B", "D", 1)], "no blue cable", four);
@@ -42,6 +46,7 @@ assert(far(600).problems[0].includes("needs 54', the longest there is has 50'"),
 assert.deepStrictEqual(Object.entries(run([block, A, C], chain).runs).map(([k, v]) => [k, v.first, v.leg]), [["1", 1, 1], ["2", 9, 1], ["3", 1, 2], ["4", 9, 2]]);
 wrong([block, A, C, nid("E", [])], [...chain, cable("5", "red", "A", "E")], "more than two red plugs");
 wrong([block, A], [cable("1", "red", "B", "A"), chain[1]], "no lines chosen", four);
+assert.deepStrictEqual(run([block, D], [cable("1", "red", "B", "D", 1)], [...four, { id: "x", label: "9", number: null, fed: "PBX" }]).problems, []);
 assert.deepStrictEqual(run([], []).problems, []);                    // no wiring drawn: nothing to say
 assert.deepStrictEqual(run([block, D], [cable("1", "red", "B", "D", 1)], [...four, { id: "x", label: "9", number: "" }]).problems, []);
 assert.strictEqual(W.length(W.path({ kind: "rj21", a: "p", b: "q", via: [[30, 0]] }, new Map([["p", { x: 0, y: 0 }], ["q", { x: 30, y: 40 }]]))), 70);

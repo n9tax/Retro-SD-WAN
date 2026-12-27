@@ -374,16 +374,22 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 ## Show map — router/showmap.py, static/showmap.{html,css,js}, /map
 - Own page without app.js. Inches, y down. Table `number: null` = pod prefix + 2-digit label
   (`number_of()` here, `numberOf()` in the page: keep them the same); `""` = no phone on purpose.
+  `fed` = the phone hangs on something else (a key system): no NID, no number unless one is typed.
+  Its `lines` are the numbers on that phone: any of them lights the table, the busiest is shown.
 - States come from `_ext_grid()`, the same code as the dashboard's grid, so they always agree.
   `ShowWatcher` polls every 2 s, only routers that have a number on a map, only while it's looked at.
 - MOS and MOTOROLA both dial 67: routers use 67 and 68, so prefixes come from descriptions first.
 - Wiring: `nodes` (rack, block, nid) and `cables` on the map; `static/wiring.js` traces block line ->
   cable -> NID trunk -> jack -> table and lists what can't be built (tests/test_wiring.js). It only
   draws and compares: nothing in it changes a router.
+- Drawing order: walls, cables, tables (see-through with the wiring on), then cords, blocks, NIDs, handles.
+  A picked cable is drawn in front. A jack's `at` is where its cord meets the table, from the table's middle.
 - `rev` guards against two editors: a save from an old rev gets 409, the page then merges both sets of changes
   (`static/mapmerge.js`, tests/test_mapmerge.js) and saves again. View mode reloads when somebody saved.
 - Pointer events carry no click count (`e.detail` is 0): double-clicks are counted in `second()`. Test the
   editor with real input (WebDriver PerformActions), made-up events hide that.
+- `code` in /api/showmap/live changes with the page's files: an open map reloads itself, or says so while
+  somebody edits or it's full screen.
 - The user's own floor plans stay out of the repo (public mirror); tests draw their own.
 
 ## RADIUS and AAA — router/radius.py, router/aaa.py

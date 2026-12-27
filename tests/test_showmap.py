@@ -115,6 +115,14 @@ def test_store():
     bad(tables=[{**t, "x": "1"}]), bad(tables=[{**t, "number": "12a"}]), bad(tables=[{}]), bad(tables=[5]), bad(walls=[[[1]]])
     bad(pods=[{**p, "prefix": "<b>"}]), bad(texts=[{}]), bad(walls=[[]] * 7000), refused(M.check, [])
     assert M.check({**plan(), "tables": [{**t, "pod": "gone"}]})["tables"][0]["pod"] is None
+    fed = M.check({**plan(), "tables": [{**t, "number": None, "fed": " key  system "}]})
+    assert fed["tables"][0]["fed"] == "key system" and M.check(fed) == fed and "fed" not in M.check(plan())["tables"][0]
+    many = M.check({**plan(), "tables": [{**t, "number": None, "fed": "PBX", "lines": ["1997", "1998"]}, {**t, "id": "t9", "number": "5", "lines": ["6"]}]})
+    assert many["tables"][0]["lines"] == ["1997", "1998"] and "lines" not in many["tables"][1] and M.check(many) == many
+    assert M.numbers_on(many["tables"], {}) == {"1997", "1998", "5"}
+    bad(tables=[{**t, "fed": "PBX", "lines": ["x"]}])
+    pods = {x["id"]: x for x in fed["pods"]}
+    assert M.number_of(fed["tables"][0], pods) == "" and M.number_of({**fed["tables"][0], "number": "1997"}, pods) == "1997"
     node = {"id": "n", "kind": "nid", "name": "IBM A", "x": 1, "y": 2, "bond": 1, "jacks": [{"table": "t1", "on": "red", "pos": 1}, {"table": "gone", "on": "blue", "pos": 2}]}
     block = {"id": "b", "kind": "block", "name": "V1", "x": 1, "y": 2, "feeds": [{"router": "GW", "port": "2/0", "count": 16}]}
     cable = {"id": "c", "kind": "red", "a": "b", "b": "n", "via": [[1, 2]], "first": 5}
@@ -123,6 +131,9 @@ def test_store():
     assert M.check(w) == w and M.check(plan())["nodes"] == []
     assert M.check({**plan(), "stock": [50, 25, 25]})["stock"] == [25, 50] and bad(stock=["x"]) and bad(stock=5)
     bad(nodes=[{**node, "kind": "x"}]), bad(nodes=[node, node]), bad(nodes=[{**node, "jacks": node["jacks"] * 3}]), bad(nodes=[{**node, "jacks": [{"table": "t1"}]}])
+    there = [{"table": "t1", "on": "red", "pos": 1, "at": [-3, 4.123]}]
+    assert M.check({**plan(), "nodes": [{**node, "jacks": there}]})["nodes"][0]["jacks"][0]["at"] == [-3, 4.12]
+    bad(nodes=[{**node, "jacks": [{**there[0], "at": ["x", 1]}]}]), bad(nodes=[{**node, "jacks": [{**there[0], "at": [1]}]}])
     bad(nodes=[{**block, "feeds": [{"router": "GW", "port": "x", "count": 1}]}]), bad(nodes=[{**node, "jacks": [{"table": "t1", "on": "red", "pos": 5}]}])
     bad(nodes=[node, block], cables=[{**cable, "kind": "green"}]), bad(nodes=[node, block], cables=[{**cable, "via": [[1]]}])
     print("store OK")
@@ -187,13 +198,20 @@ def test_live():
     assert {n: x["state"] for n, x in d["numbers"].items()} == {"4201": "idle", "4202": "offhook"}, d
     assert d["numbers"]["4202"]["router"] == "GW" and d["routers"] == [{"name": "GW", "error": None, "read": True}]
     assert not fakes["gw2"].asked
+    assert d["code"] and d["code"] == live()["code"]
     for _ in range(10):
         live()                                           # ten browsers, still one reading each time
     assert fakes["gw"].asked <= 2, fakes["gw"].asked
+    # a table on a key system watches its lines, also on another router
+    keys = {**m, "tables": m["tables"] + [{**m["tables"][0], "id": "key", "number": None, "fed": "PBX", "lines": ["7801"]}]}
+    m = c.post("/api/showmap/save", json={"map": keys, "id": m["id"], "rev": m["rev"]}).json["map"]
+    live()
+    time.sleep(.3)
+    assert live()["numbers"]["7801"]["router"] == "GW2" and fakes["gw2"].asked
     fakes["gw"].down = True
     time.sleep(.7)
     d = live()
-    assert d["numbers"]["4201"]["stale"] and "answer" in d["routers"][0]["error"], d
+    assert d["numbers"]["4201"]["stale"] and "answer" in next(r["error"] for r in d["routers"] if r["name"] == "GW"), d
     time.sleep(1.5)                                      # nobody looks: it stops
     assert not any(t.is_alive() for t in A._show_watcher.threads.values()) or A._show_watcher.got["gw"]["error"]
     fakes["gw"].down = False
@@ -203,7 +221,7 @@ def test_live():
     live()
     time.sleep(.2)
     d = live()
-    assert d["numbers"]["4201"]["state"] == "wait" and d["routers"][0]["error"], d
+    assert d["numbers"]["4201"]["state"] == "wait" and next(r["error"] for r in d["routers"] if r["name"] == "GW"), d
     assert c.post("/api/showmap/delete", json={"id": m["id"]}).json == {"maps": []}
     print("live OK")
 
