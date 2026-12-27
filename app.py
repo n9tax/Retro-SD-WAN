@@ -49,6 +49,10 @@ from router import logins as loginsmod
 from router import netmap as netmapmod
 from router import pbx as pbxmod
 from router import pbxaudio
+from router import callflow
+from router import timetemp
+from router import ownvoice
+from router import phonebook as phonebookmod
 from router import radius as radiusmod
 from router import showmap as showmapmod
 from router import syslog as syslogmod
@@ -1690,7 +1694,8 @@ def api_pbx_lines():
         _pbx.remove_lines(exts)
         _pbx_log(f"removed {auditmod.ranges(exts)}")
         return jsonify({"ok": True})
-    f = {k: b[k] for k in ("name", "kind", "note", "password", "off", "new_password", "secs", "then") if k in b}
+    f = {k: b[k] for k in ("name", "kind", "note", "password", "off", "new_password", "secs", "then",
+                            "airport", "words", "voice", "pitch", "pace", "style", "own") if k in b}
     if b.get("ext"):
         make = f.get("new_password")
         if b.get("new_ext"):
@@ -1775,6 +1780,41 @@ def api_pbx_greeting(gid):
 def api_pbx_say():
     """{text} -> the voice saying it, as a WAV"""
     return send_file(io.BytesIO(_pbx.speaker.say((request.json or {}).get("text"))), mimetype="audio/wav")
+
+
+@app.route("/api/pbx/clock/sample", methods=["POST"])
+def api_pbx_clock_sample():
+    """{voice, pitch, pace, words, style, own} -> how a time and temperature line would sound"""
+    b, line = request.json or {}, {}
+    timetemp.clean(line, {k: b.get(k) for k in ("voice", "pitch", "pace", "words", "style", "own")}, callflow.text, callflow.zone)
+    return send_file(io.BytesIO(timetemp.sample(_pbx.speaker, line["voice"], line["pitch"], line["pace"], line["words"],
+                                                line["style"], _pbx.own if line["own"] else None)),
+                     mimetype="audio/wav")
+
+
+@app.route("/api/pbx/clock/own", methods=["GET", "POST"])
+def api_pbx_clock_own():
+    """?style=&words= What to record for the time and temperature line, and what there is.
+    POST a WAV of the whole list, read in one go."""
+    style, words = request.args.get("style"), " ".join((request.args.get("words") or "").split())
+    if request.method == "POST":
+        n = _pbx.own.put_all(style, words, request.get_data())
+        _pbx_log(f"recorded {n} pieces for the time and temperature line")
+    return jsonify({"pieces": [{"id": p, "say": words if p == "words" else ownvoice.SAY[p], "names": ownvoice.names(p, words),
+                                "secs": _pbx.own.secs(p, words)} for p in ownvoice.pieces(style, words)]})
+
+
+@app.route("/api/pbx/clock/own/<piece>", methods=["GET", "POST", "DELETE"])
+def api_pbx_clock_piece(piece):
+    """?words= One of them. POST a WAV."""
+    words = " ".join((request.args.get("words") or "").split())
+    if request.method == "GET":
+        return send_file(io.BytesIO(timetemp.wav(_pbx.own.get(piece, words))), mimetype="audio/wav")
+    if request.method == "POST":
+        _pbx.own.put(piece, words, request.get_data())
+    else:
+        _pbx.own.remove(piece, words)
+    return jsonify({"secs": _pbx.own.secs(piece, words)})
 
 
 @app.route("/api/pbx/record", methods=["GET", "POST"])
@@ -4152,6 +4192,18 @@ _line_watcher = LineWatcher()
 _showmaps = showmapmod.Store(os.path.join(DATA_DIR, "showmap.json"))
 
 
+def _router_configs():
+    """(device, parsed config) of every router, as far as known: nobody is asked."""
+    for d in ios_devices():
+        if d.get("role") != "router":
+            continue
+        parsed = (hub.dev_state(d["id"]) or {}).get("parsed")
+        if not parsed and (vers := _backups.versions(d["id"])):
+            parsed = parse_running_config(_backups.read(d["id"], vers[-1]["id"]))
+        if parsed:
+            yield d, parsed
+
+
 class ShowWatcher:
     """Reads the routers that serve the tables of a map, only while somebody
     looks at one, and once for however many browsers do."""
@@ -4166,18 +4218,9 @@ class ShowWatcher:
 
     @staticmethod
     def lines():
-        """[(device, number, description)] of every analog line and phone, from
-        what is known of the routers' configs."""
-        out = []
-        for d in ios_devices():
-            if d.get("role") != "router":
-                continue
-            parsed = (hub.dev_state(d["id"]) or {}).get("parsed")
-            if not parsed and (vers := _backups.versions(d["id"])):
-                parsed = parse_running_config(_backups.read(d["id"], vers[-1]["id"]))
-            if parsed:
-                out += [(d["id"], x["number"], x["label"]) for x in phonesmod.build_extension_grid(parsed, {}, {}, {}, {}, {})]
-        return out
+        """[(device, number, description)] of every analog line and phone."""
+        return [(d["id"], x["number"], x["label"]) for d, parsed in _router_configs()
+                for x in phonesmod.build_extension_grid(parsed, {}, {}, {}, {}, {})]
 
     def look(self, numbers):
         """-> {device: its latest reading}, for the devices that have these numbers"""
@@ -4284,6 +4327,50 @@ def api_showmap_delete():
     _showmaps.delete(mid)
     print(f"[showmap] {g.user['name'] if g.user else 'someone'} deleted {mid}", flush=True)
     return jsonify({"maps": _showmaps.list()})
+
+
+# ---------------- telephone directories, to edit and print ----------------
+
+_phonebooks = phonebookmod.Store(os.path.join(DATA_DIR, "phonebook.json"))
+
+
+@app.route("/directory")
+def page_phonebook():
+    return send_from_directory(app.static_folder, "directory.html")
+
+
+@app.route("/api/phonebook")
+def api_phonebook():
+    """?id= a directory, else the one saved last. With the tables of every show map."""
+    maps = [_showmaps.get(m["id"]) for m in _showmaps.list()]
+    maps.sort(key=lambda m: -m["saved"])
+    return jsonify({"books": _phonebooks.list(), "book": _phonebooks.get(request.args.get("id")),
+                    "maps": [{"id": m["id"], "name": m["name"], "pods": phonebookmod.tables_of(m)} for m in maps]})
+
+
+@app.route("/api/phonebook/known")
+def api_phonebook_known():
+    """Every number the routers and the phone system answer."""
+    return jsonify({"numbers": phonebookmod.known([(d["name"], parsed) for d, parsed in _router_configs()], _pbx.read(), _showmaps.numbers())})
+
+
+@app.route("/api/phonebook/save", methods=["POST"])
+def api_phonebook_save():
+    b = request.json or {}
+    try:
+        book = _phonebooks.save(b.get("book"), b.get("id"), b.get("rev"))
+    except showmapmod.Newer as e:
+        return api_error(str(e), 409)
+    print(f"[directory] {g.user['name'] if g.user else 'someone'} saved {book['name']}", flush=True)
+    return jsonify({"book": book, "books": _phonebooks.list()})
+
+
+@app.route("/api/phonebook/delete", methods=["POST"])
+def api_phonebook_delete():
+    bid = (request.json or {}).get("id")
+    _phonebooks.delete(bid)
+    print(f"[directory] {g.user['name'] if g.user else 'someone'} deleted {bid}", flush=True)
+    return jsonify({"books": _phonebooks.list()})
 
 
 def _run_line_check(dev, job):
@@ -5099,6 +5186,7 @@ if __name__ == "__main__":
     _collector.start()
     _backup_scheduler.start()
     _line_watcher.start()
+    _pbx.clock.start()
     if _radius_store.read()["enabled"]:
         _radius.start()
         print("RADIUS server: " + (_radius.error or "on"), flush=True)

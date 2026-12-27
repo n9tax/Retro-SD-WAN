@@ -1,0 +1,72 @@
+/* telephone directories: /directory. The sheet is black on white in every theme, as it prints. */
+body.dir { background: var(--bg); min-height: 100vh; }
+#d-top, #d-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#d-tools[hidden], #d-found[hidden], #d-dirty[hidden] { display: none; }
+#d-top a { color: var(--accent); font-size: 22px; line-height: 1; text-decoration: none; }
+#d-dirty { color: var(--accent); }
+.dir .grow { flex: 1; }
+#d-tools .sep { width: 1px; height: 22px; background: var(--line); }
+#d-tools label { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+body.dir main { display: flex; justify-content: center; align-items: flex-start; gap: 18px; padding: 18px; max-width: none; }
+
+#d-paper { --ink: #111; --soft: #555; --rule: #999; --pt: 11pt; box-sizing: border-box; width: 216mm; min-height: 279mm; max-width: 100%; flex: none; padding: 12mm;
+  color-scheme: light; background: #fff; color: var(--ink); box-shadow: 0 4px 24px var(--shadow, #0006); font: var(--pt)/1.35 "Helvetica Neue", Arial, "Liberation Sans", sans-serif; }
+#d-paper.small { --pt: 9.5pt; }
+#d-paper.large { --pt: 13pt; }
+#d-paper h1 { margin: 0 0 4mm; font-weight: 700; font-size: 1.9em; line-height: 1.15; text-align: center; color: var(--ink); letter-spacing: .02em; text-transform: none; }
+#d-paper .intro { margin: -3mm 0 4mm; text-align: center; white-space: pre-line; }
+#d-paper .secs { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 4mm 8mm; align-items: start; margin-top: 4mm; }
+#d-paper .cols { columns: var(--cols); column-gap: 8mm; }
+#d-paper section { min-width: 0; margin: 0 0 4mm; padding: 0; background: none; border: 0; box-shadow: none; }
+#d-paper section.whole { break-inside: avoid; }
+#d-paper section.wide { grid-column: 1 / -1; }
+#d-paper :is(h2, h3) { break-after: avoid; }
+#d-paper h2 { margin: 0 0 1.2mm; padding: 0 0 .6mm; border-bottom: .6mm solid var(--ink); font-size: 1.12em; font-weight: 700; color: var(--ink); letter-spacing: .02em; text-transform: none; }
+#d-paper .snote { margin: 0 0 1.2mm; color: var(--soft); font-size: .88em; white-space: pre-line; }
+#d-paper .row { display: grid; grid-template-columns: 4.2em minmax(0, 1fr); column-gap: .8em; padding: .45mm 0; border-bottom: .2mm dotted var(--rule); break-inside: avoid; }
+#d-paper .row .n { font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+#d-paper .row .t { overflow-wrap: anywhere; }
+#d-paper .row small { display: block; color: var(--soft); font-size: .85em; }
+#d-paper .pods { columns: 14em; column-gap: 7mm; }
+#d-paper .pod { break-inside: avoid; padding-bottom: 3mm; }
+#d-paper .pod h3 { margin: 0 0 .5mm; font-size: 1em; font-weight: 700; color: var(--ink); border-bottom: .3mm solid var(--ink); }
+#d-paper .pod div { display: flex; justify-content: space-between; border-bottom: .2mm dotted var(--rule); line-height: 1.28; }
+#d-paper .pod b { font-variant-numeric: tabular-nums; }
+#d-paper .none { color: var(--soft); text-align: center; padding: 20mm 0; }
+
+/* editing, on the same sheet */
+#d-paper :is(input:not([type=checkbox]), textarea, select) { width: 100%; box-sizing: border-box; margin: 0; padding: .1em .25em; border: 1px solid #ccc; border-radius: 3px; background: #fbfbf6; color: var(--ink); font: inherit; text-align: inherit; }
+#d-paper :is(input, textarea, select):focus { outline: 2px solid #c47a00; border-color: #c47a00; }
+#d-paper textarea { resize: vertical; display: block; }
+#d-paper ::placeholder { color: #767676; font-weight: 400; }
+#d-paper button { padding: 0 .5em; min-height: 1.7em; border: 1px solid #aaa; border-radius: 3px; background: #f2f2ee; color: #222; font-size: .85em; }
+#d-paper button:hover { border-color: #c47a00; }
+#d-paper .bar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 1mm 0; font-size: .9em; }
+#d-paper .bar label { display: flex; flex-direction: row; gap: 4px; align-items: center; color: var(--soft); font-size: 1em; }
+#d-paper .bar select { width: auto; max-width: 16em; }
+.editing #d-paper { width: 270mm; }
+.editing #d-paper section { outline: 1px dashed #bbb; outline-offset: 2mm; }
+.editing #d-paper .intro { margin-top: 0; }
+.editing #d-paper .secs { gap: 9mm 9mm; }
+.editing #d-paper .row { grid-template-columns: 5.2em minmax(0, 1fr) auto; border: 0; align-items: start; }
+.editing #d-paper .row .btns { display: flex; gap: 2px; }
+.editing #d-paper .row .btns button { padding: 0 .35em; }
+#d-paper .unk { display: block; color: #9a4b00; font-size: .72em; font-weight: 400; line-height: 1.15; }
+
+#d-found { width: 300px; flex: none; position: sticky; top: 12px; max-height: calc(100vh - 30px); overflow-y: auto; scrollbar-color: var(--line) var(--panel); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; box-sizing: border-box; }
+#d-found h3 { margin: 0 0 6px; font-size: calc(15px * var(--fs, 1)); display: flex; justify-content: space-between; align-items: center; }
+#d-found h4 { margin: 12px 0 2px; color: var(--dim); font-size: calc(13px * var(--fs, 1)); }
+#d-found .f { display: grid; grid-template-columns: 3.6em 1fr auto; gap: 8px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--row-line); }
+#d-found .f b { font-family: var(--mono); }
+#d-found small { display: block; color: var(--dim); }
+@media (max-width: 1100px) { body.dir main { flex-direction: column; align-items: center; } #d-found { position: static; order: -1; width: 100%; max-height: 40vh; } }
+@media (max-width: 640px) { body.dir main { padding: 0; } #d-paper { padding: 5mm; min-height: 0; } #d-paper .secs { grid-template-columns: minmax(0, 1fr); } #d-paper .cols { columns: 1; } }
+
+@media print {
+  @page { margin: 11mm; }
+  html, body.dir { background: #fff; min-height: 0; }
+  #d-top, #d-tools, #d-found, #toast { display: none !important; }
+  body.dir main { display: block; padding: 0; }
+  #d-paper { width: auto; min-height: 0; padding: 0; box-shadow: none; }
+  #d-paper .cols { columns: var(--cols); }
+}

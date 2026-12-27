@@ -288,6 +288,20 @@ filters for device, level and time, and a search where every word must match.
   changed on the page. The time shown is when a message came in, not what the device's clock said.
 - Port 514 needs a right that `install.sh --service` gives the service. Without it the tab says so.
 
+## Directory
+
+`/directory` (or *Directory* in the menu) is a page of its own with telephone directories, shown as
+the sheet they print on. Keep as many as you like, for example one for the house and one for a show.
+
+- **Edit** changes everything on the sheet itself. Enter in a number's line starts the next one.
+- **Find numbers** lists what the routers and the phone system answer and the directory lacks: ring
+  groups, menus, test numbers, recordings, modem banks, then single phone lines. **Add** copies one in.
+- **Add table numbers** prints every table's number from a show map. It follows the map.
+- A number that no router and no phone system has is marked while you edit. Numbers behind a dial
+  pattern (another PBX, the outside) are marked too, because nobody here can check them.
+- **Print** uses the browser's print window; pick columns and print size while editing.
+- The phones' own *Show Directory* button uses another list, on the Phones tab.
+
 ## Show map
 
 `/map` (or *Show Map* in the menu) is a page of its own for a big screen: the floor plan to scale,
@@ -344,6 +358,17 @@ SIP phones and test numbers, and reaches each router over one SIP connection.
   which can be read again to type into the phone. The echo test, the test tone and the one that
   says hello are lines too. The column *From the routers* shows whether a call from there gets
   here; **Update** shows the dial peers a router still needs, then sends and saves them.
+- **Time and temperature** — a kind of line, like the one the bank had. A voice greets the caller,
+  says the time, beeps when it is exactly that, and gives the temperature; twice, then it hangs up.
+  Or the short one: your opening words, the time and the temperature, once.
+  Type a US airport's code (`KJFK`) for the temperature and the time zone; change it when the gear
+  travels. The reading comes from the National Weather Service every ten minutes; if the last one is
+  over two hours old, callers hear only the time. **Hear it** plays the opening words, voice, pitch
+  and speed you picked; after a change the server needs a few minutes to record its clips, and until
+  then callers hear the old ones.
+  **My recordings** puts your own voice on it. The page lists the 40 or so pieces to say ("forty",
+  "two", "A.M."); the server joins them. Read the list in one go with a second of quiet between the
+  pieces, or upload a file for each. Whatever is missing, the computer's voice says.
 - **Groups & Menus** — a ring group is one number that rings several phones, all at once or in
   turn, here or behind a router. A menu plays a greeting and sends the caller on by the key they
   press, or lets them dial an extension. A greeting is typed (the server speaks it), spoken into
@@ -364,7 +389,8 @@ call out at your expense; a key can still lead anywhere you choose.
 
 To install it, on a machine with podman and internet: `deploy/asterisk/build.sh`. Then on the
 server: `sudo deploy/asterisk/install.sh asterisk-22.x-debian13.tar.gz voice.tar.gz`. The second
-file holds the voice for typed greetings (`deploy/asterisk/voice.sh` fetches it) and can be left out.
+file holds the voices for typed greetings and the time line (`deploy/asterisk/voice.sh` fetches them)
+and can be left out.
 
 ## Call audit
 
@@ -443,7 +469,10 @@ router/callaudit.py  follows calls across routers on paper (Call Audit tab)
 router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
 router/pbx.py          the phone system: data/pbx.json -> Asterisk's files, loaded and checked
+router/ownvoice.py     your own recordings for that line, pieces joined into clips
+router/timetemp.py     the time and temperature line: weather, voice clips, dial plan
 router/syslog.py       the log server; messages in data/syslog.sqlite
+router/phonebook.py    telephone directories in data/phonebook.json (page: static/directory.*)
 router/showmap.py      show maps in data/showmap.json, reads DXF drawings (page: static/showmap.*)
 router/radius.py       the RADIUS server; users in data/radius.json, records in data/radius.sqlite
 router/aaa.py          moves a router's or switch's sign-in to it, with a way back

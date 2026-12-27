@@ -9,6 +9,13 @@ curl -fsSL https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper
 v=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ljspeech/medium/en_US-ljspeech-medium.onnx
 curl -fsSL -o "$work/tts/voice.onnx" $v
 curl -fsSL -o "$work/tts/voice.onnx.json" $v.json
+# men for the time and temperature line; all three are public domain (CC0) too
+mkdir "$work/tts/voices"
+for n in bryce john joe; do
+  v=https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/$n/medium/en_US-$n-medium.onnx
+  curl -fsSL -o "$work/tts/voices/$n.onnx" $v
+  curl -fsSL -o "$work/tts/voices/$n.onnx.json" $v.json
+done
 chmod -R go+rX "$work/tts"
 tar -C "$work" -czf dist/voice.tar.gz tts
 echo dist/voice.tar.gz

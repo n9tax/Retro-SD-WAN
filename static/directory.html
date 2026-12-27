@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Directory · Retro SD-WAN</title>
+<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="directory.css">
+</head>
+<body class="dir">
+<div id="d-top">
+  <a href="/" title="Back to Retro SD-WAN">&#9742;</a>
+  <select id="d-pick" title="Which directory"></select>
+  <span id="d-dirty" hidden>not saved</span>
+  <span class="grow"></span>
+  <button id="d-edit" class="small">Edit</button>
+  <button id="d-print" class="small accent">Print</button>
+</div>
+<div id="d-tools" hidden>
+  <button class="small" data-act="list">Add a list</button>
+  <button class="small" data-act="tables" title="Every table's number, from the show map">Add table numbers</button>
+  <button class="small" data-act="found" title="Special numbers the routers and the phone system answer">Find numbers</button>
+  <span class="sep"></span>
+  <label>Columns <select data-top="columns"><option>1</option><option>2</option><option>3</option></select></label>
+  <label>Print size <select data-top="size"><option value="small">small</option><option value="normal">normal</option><option value="large">large</option></select></label>
+  <span class="grow"></span>
+  <button class="small" data-act="undo" title="Takes back the last change">Undo</button>
+  <button class="small" data-act="new">New</button>
+  <button class="small" data-act="as" title="Keep the old one and save this under another name">Save as&hellip;</button>
+  <button class="small danger" data-act="drop">Delete</button>
+  <button class="small accent" data-act="save" title="Ctrl+S">Save</button>
+</div>
+<main>
+  <article id="d-paper"></article>
+  <aside id="d-found" hidden></aside>
+</main>
+<div id="toast"></div>
+<script src="directory.js"></script>
+</body>
+</html>

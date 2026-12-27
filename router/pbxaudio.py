@@ -79,9 +79,29 @@ class Speaker:
     def __init__(self, folder):
         self.exe = os.path.join(folder, "piper", "piper")
         self.voice = os.path.join(folder, "voice.onnx")
+        self.more = os.path.join(folder, "voices")      # for the time and temperature line
 
     def available(self):
         return os.path.exists(self.exe) and os.path.exists(self.voice)
+
+    def voices(self):
+        """The names of the extra ones, the first being the usual choice."""
+        try:
+            have = sorted(n[:-5] for n in os.listdir(self.more) if re.fullmatch(r"[a-z0-9_-]{1,30}\.onnx", n))
+        except OSError:
+            return []
+        return sorted(have, key=lambda n: n != "bryce")
+
+    def pick(self, name):
+        """The voice asked for if it's here, else the usual one. "" is the voice of the greetings."""
+        have = self.voices()
+        return "" if name == "greetings" or not have else name if name in have else have[0]
+
+    def model(self, name):
+        if not self.available():
+            raise ValidationError("this server has no voice: see deploy/asterisk/voice.sh")
+        name = self.pick(name)
+        return self.exe, os.path.join(self.more, name + ".onnx") if name else self.voice
 
     def say(self, words):
         words = " ".join(str(words or "").split())

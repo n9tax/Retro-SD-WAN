@@ -48,6 +48,11 @@ def pin(value):
     return p
 
 
+def zone(value):
+    z = str(value or "")
+    return z if re.fullmatch(r"[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}", z) and os.path.exists("/usr/share/zoneinfo/" + z) else ""
+
+
 def _routed(routes, n):
     return any(Pattern(r["pattern"] + "$").match(n) for r in routes)
 
@@ -129,9 +134,7 @@ def clean(out, data, taken):
                              "then": dest(m.get("then") or "hangup", who, ("again",))})
     out["groups"].sort(key=lambda g: (len(g["ext"]), g["ext"]))
     out["menus"].sort(key=lambda g: (len(g["ext"]), g["ext"]))
-    zone = str(data.get("zone") or "")
-    out["zone"] = zone if re.fullmatch(r"[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}", zone) and \
-        os.path.exists("/usr/share/zoneinfo/" + zone) else ""
+    out["zone"] = zone(data.get("zone"))
 
 
 def renumber(d, old, new):

@@ -160,6 +160,14 @@ def check(m):
 # ---------- the store ----------
 
 class Store:
+    """One file with a list of things to edit, each with its rev. phonebook.py has another."""
+    KEY, WHAT, FIRST = "maps", "map", "m"
+    check = staticmethod(check)
+
+    @staticmethod
+    def brief(m):
+        return {"id": m["id"], "name": m["name"], "tables": len(m["tables"])}
+
     def __init__(self, path):
         self.path, self.lock = path, threading.Lock()
 
@@ -168,7 +176,7 @@ class Store:
             with open(self.path) as f:
                 return json.load(f)
         except FileNotFoundError:
-            return {"maps": []}
+            return {self.KEY: []}
 
     def _keep(self, d):
         tmp = self.path + ".tmp"
@@ -177,39 +185,39 @@ class Store:
         os.replace(tmp, self.path)
 
     def list(self):
-        return [{"id": m["id"], "name": m["name"], "tables": len(m["tables"])} for m in self._load()["maps"]]
+        return [self.brief(m) for m in self._load()[self.KEY]]
 
     def get(self, mid=None):
         """That map, or the one saved last."""
-        maps = self._load()["maps"]
+        maps = self._load()[self.KEY]
         if mid:
             return next((m for m in maps if m["id"] == mid), None)
         return max(maps, key=lambda m: m.get("saved", 0), default=None)
 
     def save(self, m, mid=None, rev=0):
         """-> the stored map. rev: the one the editor started from."""
-        m = check(m)
+        m = self.check(m)
         with self.lock:
             d = self._load()
-            old = next((x for x in d["maps"] if x["id"] == mid), None) if mid else None
+            old = next((x for x in d[self.KEY] if x["id"] == mid), None) if mid else None
             if mid and not old:
-                raise ValidationError("this map was deleted meanwhile; save it under a new name")
+                raise ValidationError(f"this {self.WHAT} was deleted meanwhile; save it under a new name")
             if old and old["rev"] != rev:
-                raise Newer("somebody else saved this map meanwhile")
-            if any(x["name"].lower() == m["name"].lower() and x is not old for x in d["maps"]):
-                raise ValidationError(f"there is already a map called {m['name']}")
-            new = {"id": mid or f"m{int(time.time() * 1000):x}", "rev": (old["rev"] if old else 0) + 1, "saved": time.time(), **m}
-            d["maps"] = [new if x is old else x for x in d["maps"]] if old else d["maps"] + [new]
+                raise Newer(f"somebody else saved this {self.WHAT} meanwhile")
+            if any(x["name"].lower() == m["name"].lower() and x is not old for x in d[self.KEY]):
+                raise ValidationError(f"there is already a {self.WHAT} called {m['name']}")
+            new = {"id": mid or f"{self.FIRST}{int(time.time() * 1000):x}", "rev": (old["rev"] if old else 0) + 1, "saved": time.time(), **m}
+            d[self.KEY] = [new if x is old else x for x in d[self.KEY]] if old else d[self.KEY] + [new]
             self._keep(d)
         return new
 
     def delete(self, mid):
         with self.lock:
             d = self._load()
-            left = [m for m in d["maps"] if m["id"] != mid]
-            if len(left) == len(d["maps"]):
-                raise ValidationError("no such map")
-            self._keep({**d, "maps": left})
+            left = [m for m in d[self.KEY] if m["id"] != mid]
+            if len(left) == len(d[self.KEY]):
+                raise ValidationError(f"no such {self.WHAT}")
+            self._keep({**d, self.KEY: left})
 
     def numbers(self):
         """Every number on any map."""

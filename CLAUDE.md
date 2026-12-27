@@ -27,6 +27,7 @@ and shared sqlite over a synced folder risks corruption).
 - `data/directory.json` — 266-entry show phone directory
 - `data/cdr.sqlite` — billing DB (deliberately fresh on a new machine)
 - `data/showmap.json` — the show maps (drawn or imported in /map)
+- `data/phonebook.json` — the directories to print (/directory); not directory.json, that's the phones' list
 - `media/*.au` — IVR audio (already on router flash; only needed to re-push)
 
 ## Hardware / network
@@ -349,6 +350,15 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - `router/pbxaudio.py`: only 8 kHz mono 16-bit WAV; the browser converts, so no audio code here.
   Messages are read from the spool, but moved and deleted by `asterisk -rx voicemail …` (it keeps
   the lamp right). Needs UMask 0007 in asterisk.service. A PIN set on the phone lives in `secret.conf`.
+- `router/timetemp.py` (line kind `clock`): a call is only dial plan + clips in `var/greetings/clock-<ext>`
+  (.sln24, joined with `&`), so it works while the app is down. `Clock.round()` makes the clips when
+  `ready` (voice, pitch, pace, words) doesn't match, into `.new`, then swaps. The temperature goes to
+  Asterisk's own database (`pxtemp/<airport>` = `degrees:when`). The airport brings the time zone;
+  looked-up ones are kept in `data/airports.json`. Only the airport's code goes to the Weather Service.
+  Hour + minute + seconds clips must stay under `LEAD` (5 s), or the beep is late.
+- `router/ownvoice.py`: the user's recordings in `data/clockvoice/`, one file per piece; `parts()` says which
+  pieces make a clip and has to match `timetemp.phrases()`. `ready` keeps `own` ({clip: mark}), so only clips
+  whose recordings changed are made again. The opening words' file is named after a hash of their text.
 - The message lamp needs `mailboxes` on the endpoint AND the aor (told, or asked for).
 - Patterns look like IOS but match the WHOLE number. Dial peers made on a router: tags 1600-1699.
 - Routers reach it by `59..$`-style peers; 15.0 has no trusted list, 15.1(2)T and later get us added.
@@ -370,6 +380,13 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - `apply()` counts on IOS sending SYS-5-CONFIG_I when config mode ends: that's the proof it works.
 - HiPer ARC: `list syslogs`, `add syslog IP loglevel common`, `delete syslog IP`. Says
   `At 01:06:44, Facility "IP", Level "COMMON":: text`.
+
+## Directory — router/phonebook.py, static/directory.{html,css,js}, /directory
+- Own page without app.js. `Store` is showmap's (rev, 409 for a second editor) with another `check`.
+- A "tables" section stores only the map's id: the numbers come from the map each time (`tables_of()`).
+- `known()` reads configs already at hand (`_router_configs()`), it asks no router.
+- The sheet is laid out with CSS columns: Firefox cuts grids badly across printed pages. Only the
+  editor uses a grid. Test prints with a list of several pages (WebDriver:Print).
 
 ## Show map — router/showmap.py, static/showmap.{html,css,js}, /map
 - Own page without app.js. Inches, y down. Table `number: null` = pod prefix + 2-digit label

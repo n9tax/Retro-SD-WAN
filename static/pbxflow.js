@@ -119,9 +119,9 @@ $("#tab-pbxflow").addEventListener("click", async (e) => {
 });
 
 // ----- greetings -----
-// Any sound the browser can read -> 8 kHz mono 16-bit WAV at a sensible level, the one format a call needs.
-async function pfWav(buf) {
-  const a = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(buf);
+// Any sound the browser can read -> mono 16-bit WAV at a sensible level: 8 kHz is what a call needs.
+async function pfWav(buf, rate = 8000) {
+  const a = await new OfflineAudioContext(1, 1, rate).decodeAudioData(buf);
   const n = a.length, mix = new Float32Array(n);
   for (let c = 0; c < a.numberOfChannels; c++) a.getChannelData(c).forEach((v, i) => { mix[i] += v; });
   let top = 0;
@@ -129,7 +129,7 @@ async function pfWav(buf) {
   const gain = top ? 0.7 / top : 0, out = new DataView(new ArrayBuffer(44 + n * 2));
   const put = (at, s) => [...s].forEach((ch, i) => out.setUint8(at + i, ch.charCodeAt(0)));
   put(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); put(8, "WAVEfmt "); out.setUint32(16, 16, true);
-  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, 8000, true); out.setUint32(28, 16000, true);
+  out.setUint16(20, 1, true); out.setUint16(22, 1, true); out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true);
   out.setUint16(32, 2, true); out.setUint16(34, 16, true); put(36, "data"); out.setUint32(40, n * 2, true);
   mix.forEach((v, i) => out.setInt16(44 + i * 2, Math.round(v * gain * 32767), true));
   return new Blob([out], { type: "audio/wav" });

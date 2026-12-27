@@ -30,11 +30,19 @@ function pxReachCell(l) {
   }).join("<br>");
 }
 
+function pxClockCell(l) {
+  const n = l.now || {};
+  if (n.making != null) return `recording its voice, ${n.making}%`;
+  const at = n.at ? new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  return [!l.airport ? "time only" : n.f == null ? "no temperature now" : `<span title="${esc(l.place)}, measured at ${at}">${n.f}\u00b0F at ${esc(l.airport)}</span>`,
+    n.error ? pxDot(false, n.error) : ""].filter(Boolean).join("<br>");
+}
+
 function pxDrawLines() {
   const picked = new Set($$("#px-lines tbody input:checked").map((i) => i.value));
   $("#px-lines tbody").innerHTML = PX.lines.map((l) => `<tr><td><input type="checkbox" value="${esc(l.ext)}" ${picked.has(l.ext) ? "checked" : ""} aria-label="Select ${esc(l.ext)}"></td>
     <td class="mono">${esc(l.ext)}</td><td>${esc(l.name)}</td><td>${esc(PX.kinds[l.kind])}</td>
-    <td>${l.off ? "switched off" : l.kind !== "phone" ? "" : l.seen ? `${pxSeen(l.seen)} <span class="hint">${esc(l.seen.address)}</span>` : "not registered"}</td>
+    <td>${l.off ? "switched off" : l.kind === "clock" ? pxClockCell(l) : l.kind !== "phone" ? "" : l.seen ? `${pxSeen(l.seen)} <span class="hint">${esc(l.seen.address)}</span>` : "not registered"}</td>
     <td>${pxReachCell(l)}</td><td>${esc(l.note)}</td>
     <td>${l.kind === "phone" ? `<button class="small" data-px="show" data-ext="${esc(l.ext)}">Password</button> ` : ""}<button class="small" data-px="edit" data-ext="${esc(l.ext)}">Edit</button>
       <button class="small" data-px="${l.off ? "on" : "off"}" data-ext="${esc(l.ext)}">Switch ${l.off ? "on" : "off"}</button></td></tr>`).join("")
@@ -56,6 +64,11 @@ async function loadPbxLines() {
   const kind = $("#px-kind").value || "phone";
   $("#px-kind").innerHTML = Object.entries(PX.kinds).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("");
   $("#px-kind").value = kind;
+  const voice = $("#px-voice").value;
+  $("#px-voice").innerHTML = [...PX.voices.map((v) => [v, v[0].toUpperCase() + v.slice(1)]), ["greetings", "the greetings' voice"]]
+    .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join("");
+  if (voice) $("#px-voice").value = voice;
+  $("#px-airports").innerHTML = PX.airports.map((a) => `<option value="${esc(a.code)}">${esc(a.place)}</option>`).join("");
   if (!PX_EDIT && !$("#px-num").value) pxForm();
   pxDrawLines();
   await pxReach();
@@ -108,15 +121,97 @@ function pxForm(l) {
   $("#px-cancel").hidden = !l;
   $("#px-secs").value = l?.secs || 25;
   pfDest("#px-then", l?.then || "hangup");
-  pxPhoneOnly();
+  $("#px-airport").value = l?.airport || "";
+  $("#px-words").value = l?.words ?? "Thank you for calling time and temperature.";
+  $("#px-voice").value = l?.voice || $("#px-voice").options[0]?.value || "";
+  $("#px-style").value = l?.style || "bank";
+  $("#px-own").checked = !!l?.own;
+  pxOwnShow(false);
+  $("#px-pitch").value = l?.pitch || "high";
+  $("#px-pace").value = l?.pace || "normal";
+  pxKindOnly();
   if (l) $("#px-num").focus();
 }
-const pxPhoneOnly = () => $$("#px-form [data-phone]").forEach((x) => { x.hidden = $("#px-kind").value !== "phone"; });
-$("#px-kind").addEventListener("change", pxPhoneOnly);
+const pxKindOnly = () => ["phone", "clock"].forEach((k) => $$(`#px-form [data-${k}]`).forEach((x) => { x.hidden = $("#px-kind").value !== k; }));
+const pxClock = () => ({ words: $("#px-words").value, voice: $("#px-voice").value, pitch: $("#px-pitch").value, pace: $("#px-pace").value, style: $("#px-style").value, own: $("#px-own").checked });
+$("#px-kind").addEventListener("change", () => { pxKindOnly(); pxOwnShow(false); });
+
+// ----- your own voice on that line: what to record, and the files -----
+let PX_OWN = [], PX_FOR = null;                      // the pieces; what the chosen files are for: "long", "many" or a piece
+const pxOwnUrl = (id) => `/api/pbx/clock/own${id ? "/" + id : ""}?` + new URLSearchParams({ style: $("#px-style").value, words: $("#px-words").value });
+const pxOwnName = (p) => (/^n\d+$/.test(p.id) ? p.id.slice(1) : { words: "opening", temp: "temperature", below: "below zero", tone: "at the tone", bye: "goodbye" }[p.id] || p.id);
+function pxOwnShow(on) {
+  $("#px-ownbox").hidden = !on;
+  $("#px-rec").setAttribute("aria-expanded", on);
+  $("#px-own-told").textContent = "";
+}
+async function pxOwnLoad() {
+  PX_OWN = (await api(pxOwnUrl())).pieces;
+  $("#px-own-n").textContent = PX_OWN.length;
+  $("#px-own-list tbody").innerHTML = PX_OWN.map((p, i) => `<tr><td class="hint">${i + 1}</td><td><b>${esc(p.say)}</b></td><td class="mono">${esc(pxOwnName(p))}</td>
+    <td>${p.secs == null ? '<span class="hint">computer</span>' : `yours, ${p.secs} s`}</td>
+    <td>${p.secs == null ? "" : `<button class="small" data-own="play" data-id="${p.id}">Play</button> `}<button class="small" data-own="put" data-id="${p.id}">${p.secs == null ? "Upload" : "Replace"}</button>${p.secs == null ? "" : ` <button class="small" data-own="del" data-id="${p.id}">Remove</button>`}</td></tr>`).join("");
+}
+async function pxOwnSend(id, file) {
+  const wav = await pfWav(await file.arrayBuffer(), 24000).catch(() => { throw new Error(`this browser can't read ${file.name}`); });
+  const r = await fetch(pxOwnUrl(id), { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+}
+function pxOwnPick(what) {
+  PX_FOR = what;
+  $("#px-own-file").multiple = what === "many";
+  $("#px-own-file").value = "";
+  $("#px-own-file").click();
+}
+$("#px-rec").addEventListener("click", (e) => busy(e.target, async () => {
+  if (!$("#px-ownbox").hidden) return pxOwnShow(false);
+  await pxOwnLoad();
+  pxOwnShow(true);
+}).catch(() => {}));
+$("#px-style").addEventListener("change", () => $("#px-ownbox").hidden || pxOwnLoad().catch(() => {}));
+$("#px-words").addEventListener("change", () => $("#px-ownbox").hidden || pxOwnLoad().catch(() => {}));
+$("#px-own-long").addEventListener("click", () => pxOwnPick("long"));
+$("#px-own-many").addEventListener("click", () => pxOwnPick("many"));
+$("#px-own-file").addEventListener("change", async (e) => {
+  const files = [...e.target.files], told = $("#px-own-told"), wrong = [];
+  let done = 0;
+  if (!files.length) return;
+  told.textContent = "reading…";
+  try {
+    if (PX_FOR === "long") { await pxOwnSend("", files[0]); done = PX_OWN.length; } else if (PX_FOR !== "many") { await pxOwnSend(PX_FOR, files[0]); done = 1; } else {
+      for (const f of files) {
+        const name = f.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]/g, ""), p = PX_OWN.find((x) => x.names.includes(name));
+        told.textContent = `${f.name}…`;
+        if (!p) { wrong.push(`${f.name}: no piece has that name`); continue; }
+        try { await pxOwnSend(p.id, f); done++; } catch (x) { wrong.push(`${f.name}: ${x.message}`); }
+      }
+    }
+  } catch (x) { wrong.push(x.message); }
+  if (done) $("#px-own").checked = true;
+  told.textContent = [done ? `${done} piece${done === 1 ? "" : "s"} in. Listen with Play or Hear it, then press Save.` : "", ...wrong].filter(Boolean).join(" · ");
+  await pxOwnLoad().catch(() => {});
+});
+$("#px-own-list").addEventListener("click", async (e) => {
+  const { own, id } = e.target.dataset;
+  if (own === "put") pxOwnPick(id);
+  if (own === "play") new Audio(pxOwnUrl(id) + "&" + Date.now()).play().catch((x) => toast(x.message, true));
+  if (own === "del" && confirm(`Remove your recording of "${PX_OWN.find((p) => p.id === id).say}"?`)) {
+    await busy(e.target, () => api(pxOwnUrl(id), { method: "DELETE" })).catch(() => {});
+    await pxOwnLoad().catch(() => {});
+  }
+});
+$("#px-hear").addEventListener("click", (e) => busy(e.target, async () => {
+  const r = await fetch("/api/pbx/clock/sample", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(pxClock()) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+  const a = new Audio(URL.createObjectURL(await r.blob()));
+  a.onended = () => URL.revokeObjectURL(a.src);
+  await a.play();
+}).catch((x) => toast(x.message, true)));
 $("#px-cancel").addEventListener("click", () => pxForm());
 $("#px-add").addEventListener("click", async (e) => {
   const f = { name: $("#px-name").value, kind: $("#px-kind").value, note: $("#px-note").value };
   if (f.kind === "phone") Object.assign(f, { password: $("#px-pw").value, secs: $("#px-secs").value, then: pfRead("#px-then") });
+  if (f.kind === "clock") Object.assign(f, pxClock(), { airport: $("#px-airport").value });
   const num = $("#px-num").value.trim(), typed = f.password;
   const body = PX_EDIT ? { ...f, ext: PX_EDIT, new_ext: num } : { ...f, numbers: num };
   const r = await busy(e.target, () => api("/api/pbx/lines", { body })).catch(() => null);

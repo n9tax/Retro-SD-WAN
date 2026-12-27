@@ -53,6 +53,7 @@
   <button data-tab="logs" data-roles="router,switch,unifi,tc,pbx">Logs</button>
   <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
   <a href="/map" target="_blank" title="The floor plan, tables lit by their lines (opens its own page)">Show Map &#8599;</a>
+  <a href="/directory" target="_blank" title="Telephone directories to edit and print (opens its own page)">Directory &#8599;</a>
   <button data-tab="unifi" data-roles="unifi">Ports &amp; Devices</button>
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
   <button data-tab="ufnets" data-roles="unifi">Networks &amp; WiFi</button>
@@ -476,9 +477,43 @@
         <label data-phone>Password <input id="px-pw" type="password" placeholder="empty = made up" style="width:11em" autocomplete="new-password"></label>
         <label data-phone>Rings for <input id="px-secs" type="number" min="5" max="120" style="width:5em"> s</label>
         <label data-phone>No answer <span id="px-then"></span></label>
+        <label data-clock title="Its temperature and its time zone. US airports only.">Airport <input id="px-airport" class="mono" list="px-airports" placeholder="KJFK" maxlength="4" style="width:5.5em" autocomplete="off"></label>
+        <datalist id="px-airports"></datalist>
+        <label data-clock title="Full: greeting, opening words, the time with a beep and the temperature, twice, goodbye. Short: opening words, time, temperature.">Says <select id="px-style"><option value="bank">it all, with a beep, twice</option><option value="short">only time and temperature, once</option></select></label>
+        <label data-clock>Opening words <input id="px-words" maxlength="300" style="width:24em" autocomplete="off"></label>
+        <label data-clock>Voice <select id="px-voice"></select></label>
+        <label data-clock>Pitch <select id="px-pitch"><option value="low">lower</option><option value="normal">normal</option><option value="high">a little higher</option><option value="higher">higher</option></select></label>
+        <label data-clock>Speed <select id="px-pace"><option value="slow">slow</option><option value="normal">normal</option><option value="quick">quick</option></select></label>
+        <label data-clock title="Where you recorded something, it is used instead of the computer's voice"><input id="px-own" type="checkbox"> Use my recordings</label>
+        <button id="px-rec" class="small" data-clock aria-expanded="false">My recordings&hellip;</button>
+        <button id="px-hear" class="small" data-clock>Hear it</button>
         <label>Note <input id="px-note" style="width:11em"></label>
         <button id="px-add" class="accent small">Add</button>
         <button id="px-cancel" class="small" hidden>Cancel</button>
+      </div>
+      <div id="px-ownbox" hidden>
+        <h3>Record it in your own voice</h3>
+        <p>Read the <b><span id="px-own-n"></span> pieces</b> below. The server joins them into every time and temperature:
+          &ldquo;eight&rdquo; + &ldquo;forty&rdquo; + &ldquo;two&rdquo; + &ldquo;A.M.&rdquo; becomes 8:42 A.M. A phone's voice recorder is good enough.</p>
+        <ol>
+          <li>Find a quiet room and keep the same distance and mood all the way through.</li>
+          <li>Say each piece as if you were in the middle of a sentence, not like a list of separate words.</li>
+          <li>Then do <b>one</b> of these:
+            <ul>
+              <li><b>One long recording:</b> read the whole list from top to bottom, with a good second of quiet after every piece. It is cut up for you.</li>
+              <li><b>A file for each piece:</b> give them the names in the list, such as <code>40.mp3</code>, and choose them all at once.</li>
+            </ul></li>
+          <li>Tick <b>Use my recordings</b> above, press <b>Hear it</b>, then <b>Save</b>.</li>
+        </ol>
+        <p class="hint">MP3, M4A, WAV and most others work. You can stop halfway: where a piece is missing, the computer's voice says that part.
+          Changing the opening words, or picking the long version, adds pieces to the list.</p>
+        <div class="btn-row">
+          <button id="px-own-long" class="small accent">Upload one long recording</button>
+          <button id="px-own-many" class="small">Upload files</button>
+          <span id="px-own-told" role="status" class="hint"></span>
+          <input id="px-own-file" type="file" accept="audio/*,.m4a,.wav,.mp3,.ogg" hidden>
+        </div>
+        <div class="table-scroll"><table id="px-own-list"><thead><tr><th></th><th>Say</th><th>File name</th><th>Now</th><th></th></tr></thead><tbody></tbody></table></div>
       </div>
       <div id="px-reach"></div>
     </div>

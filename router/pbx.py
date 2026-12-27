@@ -17,14 +17,14 @@ import subprocess
 import threading
 import time
 
-from router import callflow, pbxaudio
+from router import callflow, ownvoice, pbxaudio, timetemp
 from router.callaudit import Pattern, parse_numbers
 from router.dialplan import range_to_patterns
 from router.generate import ValidationError
 from router.session import RouterError
 
 KINDS = {"phone": "SIP phone", "hello": "says hello and your number", "echo": "echo test", "tone": "test tone",
-         "check": "listen to voicemail"}
+         "check": "listen to voicemail", "clock": "time and temperature"}
 _ANSWER = {
     "hello": ["Playback(hello-world)", "SayDigits(${CALLERID(num)})"],
     "echo": ["Playback(demo-echotest)", "Echo()"],
@@ -92,6 +92,8 @@ def clean(data):
                 "note": callflow.text(l.get("note"), "note", 80), "off": bool(l.get("off"))}
         if kind == "phone":
             line.update(password=_password(l.get("password")), secs=l.get("secs"), then=l.get("then"))
+        elif kind == "clock":
+            timetemp.clean(line, l, callflow.text, callflow.zone)
         out["lines"].append(line)
     out["lines"].sort(key=lambda l: (len(l["ext"]), l["ext"]))
     ids = set()
@@ -186,6 +188,8 @@ def render(d, greetings="/opt/asterisk/var/greetings"):
             plain += f"exten => {l['ext']},1,Dial(PJSIP/{l['ext']},25)\n"
         elif l["kind"] == "check":
             steps = callflow.check_steps(d["boxes"])
+        elif l["kind"] == "clock":
+            steps = timetemp.steps(l, greetings, d["zone"])
         else:
             steps = ["Answer()", "Wait(1)", *_ANSWER[l["kind"]], "Hangup()"]
         x += callflow._exten(l["ext"], steps)
@@ -283,6 +287,8 @@ class Pbx:
         self.greetings = pbxaudio.Greetings(os.path.join(var, "greetings"))
         self.speaker = pbxaudio.Speaker(os.path.join(self.ast.home, "tts"))
         self.mail = pbxaudio.Mailboxes(os.path.join(var, "spool", "asterisk", "voicemail", "pbx"), self.ast.run)
+        self.own = ownvoice.Own(os.path.join(os.path.dirname(path), "clockvoice"))
+        self.clock = timetemp.Clock(self, timetemp.Weather(os.path.join(os.path.dirname(path), "airports.json")))
         self.lock = threading.Lock()
 
     def available(self):
@@ -361,15 +367,24 @@ class Pbx:
         if len(nums) > 1 and f.get("password"):
             raise ValidationError("leave the password empty for several lines, each gets its own")
         name = str(f.get("name") or "").strip()
+        self._airport(f)
 
         def edit(d):
             for n in nums:
                 d["lines"].append({**f, "ext": n, "name": f"{name} {n}" if name and len(nums) > 1 else name})
         d = self.change(edit)
+        self.clock.look()
         return [l for l in d["lines"] if l["ext"] in nums]
+
+    def _airport(self, f):
+        """The airport typed for a time and temperature line brings its name and time zone."""
+        if f.get("kind") == "clock" and str(f.get("airport") or "").strip():
+            f.update(self.clock.weather.station(f["airport"]))
 
     def edit_line(self, number, **f):
         """f may hold a new ext. An empty password keeps the old one; new_password=True makes one up."""
+        self._airport(f)
+
         def edit(d):
             line = next((l for l in d["lines"] if l["ext"] == str(number)), None)
             if not line:
@@ -382,7 +397,9 @@ class Pbx:
                 callflow.renumber(d, line["ext"], str(f["ext"]).strip())
             line.update(f)
         new = str(f.get("ext") or number).strip()
-        return next(l for l in self.change(edit)["lines"] if l["ext"] == new)
+        d = self.change(edit)
+        self.clock.look()
+        return next(l for l in d["lines"] if l["ext"] == new)
 
     def remove_lines(self, exts):
         exts = {str(e) for e in exts}
@@ -515,8 +532,8 @@ class Pbx:
                               for c in channels(self.ast.run("core show channels concise"))])
         except PbxError as e:
             out["error"] = str(e)
-        out["lines"] = [{**{k: v for k, v in l.items() if k != "password"}, "seen": seen.get(l["ext"])}
-                        for l in d["lines"]]
+        out["lines"] = [{**{k: v for k, v in l.items() if k != "password"}, "seen": seen.get(l["ext"]),
+                         **({"now": self.clock.status(l)} if l["kind"] == "clock" else {})} for l in d["lines"]]
         out["trunks"] = [{**t, "seen": seen.get("trunk-" + t["id"])} for t in d["trunks"]]
         out.update({k: d[k] for k in ("routes", "networks", "groups", "menus", "zone")})
         out["greetings"] = [{**g, "secs": self.greetings.secs(g["id"])} for g in d["greetings"]]
@@ -525,6 +542,8 @@ class Pbx:
             m = self.mail.messages(b["box"])
             out["boxes"].append({"box": b["box"], "name": b["name"], "new": sum(x["new"] for x in m), "old": sum(not x["new"] for x in m)})
         out["speaks"] = self.speaker.available()
+        out["voices"] = self.speaker.voices()
+        out["airports"] = [{"code": k, **v} for k, v in sorted(self.clock.weather.known().items())]
         out["emergency"] = any(Pattern(r["pattern"] + "$").match("911") for r in d["routes"])
         return out
 
