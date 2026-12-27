@@ -4257,8 +4257,12 @@ def api_ivr():
     for f in local:
         f["on_flash"] = f["flash_path"] in flash \
             and flash[f["flash_path"]] == f["size"]
+    ours = {f["flash_path"]: f["name"] for f in local}
+    apps = ivrmod.parse_applications(parsed["raw"])
+    for a in apps:             # a service without its files answers and stays silent
+        a["missing"] = [{"path": p, "name": ours.get(p)} for p in ivrmod.files_of(a) if p not in flash]
     return jsonify({
-        "apps": ivrmod.parse_applications(parsed["raw"]),
+        "apps": apps,
         "numbers": ivrmod.ivr_peers(parsed),
         "media": local,
         "flash_free": free,
@@ -4267,17 +4271,21 @@ def api_ivr():
 
 @app.route("/api/ivr/push", methods=["POST"])
 def api_ivr_push():
-    dev = req_device("router")
-    sess = hub.session(dev)
     files = (request.json or {}).get("files", [])
     if not files:
         return api_error("no files selected", 400)
+    pushed, errors = _ivr_copy(hub.session(req_device("router")), files)
+    return jsonify({"ok": not errors, "pushed": pushed, "errors": errors})
+
+
+def _ivr_copy(sess, files):
+    """Let the router fetch files of the media folder. -> (flash paths, errors)"""
     local = {f["name"]: f for f in _list_local_media()}
     app_ip = sess.transport.local_ip() if hasattr(sess.transport, "local_ip") \
         else None
     if not app_ip:
-        return api_error("connect to the router via telnet/ssh so it can "
-                         "reach this app over the network", 400)
+        raise ValidationError("connect to the router via telnet/ssh so it can "
+                              "reach this app over the network")
     port = load_settings()["listen"]["port"]
 
     # make sure flash:media/en exists if any en/ files are coming
@@ -4297,7 +4305,7 @@ def api_ivr_push():
             pushed.append(flash_path)
         else:
             errors.append({"file": name, "output": out.strip()[-300:]})
-    return jsonify({"ok": not errors, "pushed": pushed, "errors": errors})
+    return pushed, errors
 
 
 @app.route("/api/ivr/upload", methods=["POST"])
@@ -4337,11 +4345,23 @@ def api_ivr_app():
                                         delete=body.get("delete", False))
     if body.get("preview"):
         return jsonify({"commands": cmds})
-    results, errors = hub.session(dev).apply_config(cmds)
+    sess, copied, lost = hub.session(dev), [], []
+    if not body.get("delete"):         # its files first: without them it answers and stays silent
+        conf = {**body.get("app", {}), "script": cmds[1].split()[-1]}
+        flash = ivrmod.parse_flash_listing(sess.run("dir /recursive flash:", timeout=60))
+        ours = {f["flash_path"]: f["name"] for f in _list_local_media()}
+        need = ivrmod.files_of(conf) + ([p for p in ours if p.startswith("media/en/")] if conf.get("english") else [])
+        need = [p for p in need if p not in flash]
+        lost = [{"command": f"flash:/{p}", "output": "not on the router, and not in the media folder either"}
+                for p in need if p not in ours]
+        if have := [ours[p] for p in need if p in ours]:
+            copied, failed = _ivr_copy(sess, have)
+            lost += [{"command": f"copy {x['file']}", "output": x["output"]} for x in failed]
+    results, errors = sess.apply_config(cmds)
     # param warnings ("has not been registered under ... namespace") are benign
-    errors = [e for e in errors if "has not been registered" not in e["output"]]
+    errors = lost + [e for e in errors if "has not been registered" not in e["output"]]
     refresh_state(dev)
-    return jsonify({"ok": not errors, "commands": cmds,
+    return jsonify({"ok": not errors, "commands": cmds, "copied": copied,
                     "results": results, "errors": errors})
 
 

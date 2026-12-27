@@ -1688,7 +1688,9 @@ async function loadIvr() {
   $("#ivr-apps tbody").innerHTML = d.apps.map((a) => `<tr>
     <td>${a.name}</td><td class="mono">${a.script}</td>
     <td class="mono">${Object.entries(a.params).map(([k, v]) => k + "=" + v).join(" ")}
-        ${a.paramspaces.english ? '<span class="flag">english</span>' : ""}</td>
+        ${a.paramspaces.english ? '<span class="flag">english</span>' : ""}
+        ${a.missing.length ? `<div class="bad">not on this router: ${a.missing.map((f) => esc(f.path)).join(", ")}. Callers hear nothing.
+          ${a.missing.some((f) => f.name) ? `<button class="small" data-iacopy="${esc(a.name)}">copy to the router</button>` : ""}</div>` : ""}</td>
     <td><button class="small" data-iareload="${a.name}">reload</button>
         <button class="small danger" data-iadel="${a.name}">del</button></td>
   </tr>`).join("") || `<tr><td colspan="4">no applications configured</td></tr>`;
@@ -1713,6 +1715,15 @@ async function loadIvr() {
         await loadIvr();
       } catch (e) { toast(e.message, true); }
     }));
+  $$("#ivr-apps [data-iacopy]").forEach((b) =>
+    b.addEventListener("click", () => busy(b, async () => {
+      const files = IVR.apps.find((a) => a.name === b.dataset.iacopy).missing.map((f) => f.name).filter(Boolean);
+      const r = await api("/api/ivr/push", { body: { files } });
+      if (r.errors.length) return toast(r.errors.map((x) => `${x.file}: ${x.output}`).join("; "), true);
+      await api("/api/ivr/reload", { body: { app: b.dataset.iacopy } });
+      toast(`${r.pushed.length} file(s) copied, ${b.dataset.iacopy} is ready`);
+      await loadIvr();
+    }).catch(() => {})));
   $$("#ivr-apps [data-iareload]").forEach((b) =>
     b.addEventListener("click", () =>
       busy(b, async () => {
@@ -1769,7 +1780,8 @@ $("#ia-apply").addEventListener("click", (e) =>
     const r = await api("/api/ivr/app", { body: { app } });
     $("#ivr-out").hidden = false;
     $("#ivr-out").textContent = r.commands.join("\n") + "\n\n" +
-      (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n") : "✓ applied");
+      (r.errors.length ? "ERRORS:\n" + r.errors.map((x) => x.command + " → " + x.output).join("\n") : "✓ applied") +
+      (r.copied?.length ? "\ncopied to the router: " + r.copied.join(", ") : "");
     toast(r.errors.length ? "applied with errors" : "application saved", !!r.errors.length);
     await loadIvr();
   })

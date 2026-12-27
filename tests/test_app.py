@@ -92,6 +92,31 @@ def test_phone_changes(c):
     print("phone changes OK")
 
 
+def test_ivr_files(c):
+    """A service whose files aren't on the router answers and stays silent: say so, or copy them."""
+    listed, copy, copied = A._list_local_media, A._ivr_copy, []
+    A._list_local_media = lambda: [{"name": n, "size": 1, "flash_path": n} for n in ("playback.tcl", "song.au")]
+    A._ivr_copy = lambda sess, files: (copied.extend(files) or list(files), [])
+    try:
+        app = ok(c.get(f"/api/ivr?device={VG}"))["apps"][0]
+        assert app["missing"] == [{"path": "playback.tcl", "name": "playback.tcl"}], app    # welcome.au is there
+        save = lambda **k: ok(c.post("/api/ivr/app", json={"device": VG, "app": {        # noqa: E731
+            "name": "song", "script": "playback.tcl", "params": {"playback-file": "flash:/song.au"}, **k}}))
+        r = save()
+        assert r["ok"] and copied == ["playback.tcl", "song.au"] == r["copied"], r
+        r = save(params={"playback-file": "flash:/nowhere.au"})
+        assert not r["ok"] and r["errors"][0]["command"] == "flash:/nowhere.au", r
+        copied.clear()
+        ok(c.post("/api/ivr/app", json={"device": VG, "delete": True, "app": {"name": "song", "script": "x.tcl"}}))
+        assert not copied
+    finally:
+        A._list_local_media, A._ivr_copy = listed, copy
+    assert A.ivrmod.files_of({"script": "flash0:a.tcl", "params": {"p": "flash0:/b/c.au", "q": "3"}}) == ["a.tcl", "b/c.au"]
+    text = "Directory of flash0:/\r\n\r\n   12  -rw-  521  May 31 2026 19:26:52 +00:00  a.tcl\r\nDirectory of flash0:/b\r\n   13  -rw-  9  May 31 2026 19:26:52 +00:00  c.au\r\n"
+    assert A.ivrmod.parse_flash_listing(text) == {"a.tcl": 521, "b/c.au": 9}
+    print("ivr files OK")
+
+
 def test_console(c):
     """The console follows config mode, and show still works inside it."""
     assert show(c, "configure terminal")["prompt"] == "BELL-VG(config)#"
@@ -453,6 +478,7 @@ try:
     client = A.app.test_client()
     test_phone_pages(client)
     test_phone_changes(client)
+    test_ivr_files(client)
     test_console(client)
     test_secrets(client)
     test_map(client)

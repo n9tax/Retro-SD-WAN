@@ -51,6 +51,16 @@ def parse_applications(raw):
     return apps
 
 
+def files_of(app):
+    """The flash paths a service needs: its script and the audio in its settings."""
+    out = []
+    for v in [app.get("script") or "", *(app.get("params") or {}).values()]:
+        m = re.match(r"^flash0?:/*([\w./-]+\.(?:tcl|au|wav))$", str(v).strip())
+        if m and m[1] not in out:
+            out.append(m[1])
+    return out
+
+
 def generate_app_commands(app, delete=False):
     """app: {name, script, params?: {k: v}, english?: bool}"""
     name = app.get("name", "")
@@ -131,7 +141,7 @@ def parse_flash_listing(text):
     files = {}
     directory = ""
     for line in text.splitlines():
-        m = re.match(r"^Directory of flash:?/?(.*)$", line.strip())
+        m = re.match(r"^Directory of flash0?:?/?(.*)$", line.strip())
         if m:
             directory = m.group(1).strip("/")
             continue
