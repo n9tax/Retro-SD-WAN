@@ -53,6 +53,16 @@ show-floor jobs:
   ringing, connected → peer number, SIP registered/offline. Polls the router every
   8 s while the dashboard is open (from `show voice port summary`,
   `show call active voice brief`, `show sip-ua status registrar`).
+- **What's plugged in** (same grid) — lines with a phone or modem are royal blue, with a small
+  phone or modem icon. *Check for phones* tests every line that isn't in use. An
+  IAD2430-series router measures that itself (`test voice port … phone-detection`, about 5 minutes
+  for 24 lines). On modules with Silicon Labs line chips (EVM-HD-8FXS/DID,
+  EM3-HDA-8FXS and VIC3-4FXS/DID proven, the router needs `logging buffered`)
+  the app cuts the line's battery for a fifth of a second and watches how fast the voltage falls,
+  which a phone's ringer slows down (about a minute for 24 lines). On every router a line also turns blue the first time it is used, checked
+  every 20 seconds in the background. That is how modems and some electronic phones show up, since
+  the test can't hear them. A line that stays connected for 30 seconds to the Total Control's
+  number (Call Audit, outside systems) or to another modem line counts as a modem
 - **Bulk numbering** (Voice Ports tab) — select any set of analog ports and assign a
   consecutive number range in one apply.
 - **Security** — per-device audit cards plus one-click fixes: enable secret / vty /

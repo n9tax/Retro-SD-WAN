@@ -44,6 +44,7 @@ from router import cdr as cdrmod
 from router import circuits as circuitsmod
 from router import hide as hidemod
 from router import history as historymod
+from router import linetest as linemod
 from router import logins as loginsmod
 from router import netmap as netmapmod
 from router import pbx as pbxmod
@@ -114,7 +115,9 @@ DEFAULT_SETTINGS = {
     # the CLI only while a dashboard is open.
     "monitoring": {"background": True, "interval_sec": 60,
                    "raw_hours": 48, "min5_days": 30, "hour_days": 365,
-                   "snmp_timeout": 2, "snmp_retries": 1},
+                   "snmp_timeout": 2, "snmp_retries": 1,
+                   # how often every router is asked which phone lines are in use
+                   "lines_sec": 20},
     # every device's running-config, automatically every interval_hours (and
     # on demand), keeping the last `keep` versions
     "backups": {"enabled": True, "interval_hours": 24, "keep": 100},
@@ -3797,10 +3800,11 @@ def api_phones_status():
     dev = req_device("router")
     parsed = parsed_or_refresh(dev)
     sess = hub.session(dev)
-    vp = phonesmod.parse_voice_port_summary(
-        sess.run("show voice port summary", timeout=60))
-    calls = phonesmod.parse_active_calls_brief(
-        sess.run("show call active voice brief", timeout=60))
+    vp_raw = sess.run("show voice port summary", timeout=60)
+    vp = phonesmod.parse_voice_port_summary(vp_raw)
+    calls_raw = sess.run("show call active voice brief", timeout=60)
+    calls = phonesmod.parse_active_calls_brief(calls_raw)
+    _note_lines(dev, vp_raw, calls_raw)
     reg_raw = sess.run("show sip-ua status registrar", timeout=60)
     regs = phonesmod.parse_sip_registrar(reg_raw)
     call_states = phonesmod.parse_voice_call_summary(
@@ -3824,6 +3828,13 @@ def api_phones_status():
                 x["state"] = "failed"
         keep_since = since if x["state"] == prev_state else now
         _EXT_PREV[x["number"]] = (x["state"], keep_since)
+
+    lines = _lines.get(dev)
+    for x in grid:
+        if x["kind"] == "analog":
+            x["line"] = lines.get(x["where"])
+        elif x["state"] != "unregistered":
+            x["line"] = {"device": "phone", "how": "registered", "at": None, "tested": None}
 
     # PRI timeslot picture
     pri_slots = None
@@ -3914,10 +3925,154 @@ def api_phones_status():
                             "state": state, "note": note, "calls": n_calls}
 
     resp = {"extensions": grid, "pri": pri_slots, "recent": recent,
-            "sip_trunk": trunk_status}
+            "sip_trunk": trunk_status, "check": _line_checks.get(dev),
+            "phone_lines": bool(linemod.fxs_ports(vp_raw))}
     if request.values.get("debug"):
         resp["_debug"] = {"reg_raw": reg_raw[:500], "regs": regs}
     return jsonify(resp)
+
+
+# ---------------- which lines have a phone on them ----------------
+
+_lines = linemod.Marks(os.path.join(DATA_DIR, "lines.json"))
+_line_checks = {}              # device -> progress of its latest check
+_line_checks_lock = threading.Lock()
+
+
+def _modem_numbers():
+    """What modems answer: the Total Control in Call Audit's list of outside
+    systems, and the lines already known to have a modem."""
+    out = _lines.modem_numbers()
+    for x in load_settings()["call_audit"].get("systems") or []:
+        if x.get("id") == "total-control" or re.search(r"(?i)total control|modem", x.get("name") or ""):
+            try:
+                out.update(auditmod.parse_numbers(x.get("numbers")))
+            except ValidationError:
+                pass
+    return out
+
+
+def _note_lines(dev, ports_raw, calls_raw):
+    """Mark the lines that are in use right now. -> does it have phone lines"""
+    ports = linemod.fxs_ports(ports_raw)
+    if any(p["offhook"] for p in ports.values()):
+        calls = trunkmod.assemble(trunkmod.parse_active_brief(calls_raw))["calls"]
+        for port, u in linemod.users(ports, calls, _modem_numbers()).items():
+            _lines.used(dev, port, **u)
+    return bool(ports)
+
+
+class LineWatcher:
+    """Asks every router which phone lines are off the hook, whether or not
+    anyone has a dashboard open: a call is easily over before somebody looks."""
+
+    def __init__(self):
+        self.not_before = {}         # device -> when to ask again (no answer, no phone lines)
+        self._thread = threading.Thread(target=self._loop, name="lines", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def look(self, dev):
+        try:
+            sess = hub.session(dev)
+            ports = sess.run("show voice port summary", timeout=30)
+            calls = (sess.run("show call active voice brief", timeout=30)
+                     if any(p["offhook"] for p in linemod.fxs_ports(ports).values()) else "")
+            if not _note_lines(dev, ports, calls):
+                self.not_before[dev] = time.time() + 600
+        except Exception as e:            # off, or out of reach: the Devices tab says so
+            # a wrong password isn't tried over and over: that looks like a break-in
+            refused = re.search(r"(?i)login|password", str(e))
+            self.not_before[dev] = time.time() + (86400 if refused else 300)
+
+    def _loop(self):
+        time.sleep(20)                    # let the app settle after a restart first
+        while True:
+            t0, wait = time.time(), 20
+            try:
+                s = load_settings()
+                wait = max(10, int(s["monitoring"].get("lines_sec", 20)))
+                if s["monitoring"].get("background", True):
+                    due = [d["id"] for d in s["devices"] if d.get("role") == "router"
+                           and self.not_before.get(d["id"], 0) <= t0]
+                    threads = [threading.Thread(target=self.look, args=(d,), daemon=True) for d in due]
+                    for t in threads:
+                        t.start()
+                    for t in threads:
+                        t.join(60)
+            except Exception as e:
+                print(f"[lines] {e}", flush=True)
+            time.sleep(max(1.0, wait - (time.time() - t0)))
+
+
+_line_watcher = LineWatcher()
+
+
+def _run_line_check(dev, job):
+    """The battery test on every phone line of one router, in the background."""
+    seen = {}
+    try:
+        sess = hub.session(dev)
+        sess.retry_now()
+        ports = linemod.fxs_ports(sess.run("show voice port summary", timeout=60))
+        todo = [p for p, x in ports.items() if x["up"]]
+        job["total"] = len(todo)
+        if not todo:
+            raise linemod.CantTest("it has no phone lines that are switched on", whole=True)
+        for port in todo:
+            job["port"] = port
+            try:
+                got = linemod.check_line(sess, port, seen)
+            except linemod.CantTest as e:
+                if e.whole:
+                    raise
+                job["reason"], got = str(e), "skipped"
+            if got == "in use":
+                now = linemod.fxs_ports(sess.run(f"show voice port summary | include {port} "))
+                if now.get(port, {}).get("offhook"):
+                    _lines.used(dev, port)
+            elif got in ("heard", "empty"):
+                _lines.tested(dev, port, got == "heard")
+            job[got.replace(" ", "_")] += 1
+            job["done"] += 1
+            time.sleep(.1)                  # a turn for the dashboards
+    except linemod.CantTest as e:
+        job["cant"] = str(e)
+    except Exception as e:
+        job["error"] = str(e)
+    finally:
+        job.update(running=False, port=None, finished=time.time())
+
+
+@app.route("/api/phones/check", methods=["GET", "POST"])
+def api_phones_check():
+    """POST: look for phones on the router's lines. GET: how far that is."""
+    dev = req_device("router")
+    if request.method == "GET":
+        return jsonify({"check": _line_checks.get(dev)})
+    if hub.device_conf(dev).get("role") != "router":
+        return api_error("only routers have phone lines", 400)
+    with _line_checks_lock:
+        if (_line_checks.get(dev) or {}).get("running"):
+            return api_error("already checking this router", 409)
+        job = {"running": True, "started": time.time(), "finished": None, "port": None,
+               "done": 0, "total": 0, "heard": 0, "empty": 0, "in_use": 0, "unsure": 0,
+               "skipped": 0, "reason": None, "cant": None, "error": None}
+        _line_checks[dev] = job
+    threading.Thread(target=_run_line_check, args=(dev, job), daemon=True).start()
+    return jsonify({"ok": True, "check": job})
+
+
+@app.route("/api/phones/check/clear", methods=["POST"])
+def api_phones_check_clear():
+    """Forget what was plugged in where (the gear moved)."""
+    dev = req_device("router")
+    if (_line_checks.get(dev) or {}).get("running"):
+        return api_error("wait for the check to finish", 409)
+    _lines.clear(dev)
+    _line_checks.pop(dev, None)
+    return jsonify({"ok": True})
 
 
 @app.route("/api/voiceports/bulk", methods=["POST"])
@@ -4640,6 +4795,7 @@ if __name__ == "__main__":
     _autopoll.start()
     _collector.start()
     _backup_scheduler.start()
+    _line_watcher.start()
     if _radius_store.read()["enabled"]:
         _radius.start()
         print("RADIUS server: " + (_radius.error or "on"), flush=True)

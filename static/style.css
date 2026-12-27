@@ -12,6 +12,7 @@
   --pri: #4d8fd1;
   --ds0: #5fbf77;
   --data: #c07ede;
+  --plugged: #4169e1; --on-plugged: #ffffff; --on-plugged-dim: #e3e9ff;   /* royal blue: a phone or modem is on the line */
   --mono: "IBM Plex Mono", "JetBrains Mono", Consolas, monospace;
   --field: #10141a;
   --code: #b9c6d4;
@@ -395,13 +396,19 @@ path.spark-in, path.spark-out { fill: none; }
 .ext .lab { font-size: calc(11px * var(--fs, 1)); color: var(--dim); min-height: 14px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ext .st { font-size: calc(11px * var(--fs, 1)); margin-top: 3px; font-family: var(--mono); }
-.ext.idle       { }
-.ext            { cursor: pointer; }
+.ext            { cursor: pointer; position: relative; }
+.ext-ico        { width: 16px; height: 16px; fill: currentColor; }
+.ext .ext-ico   { position: absolute; top: 6px; right: 6px; }
+.legend .ext-ico { margin-right: 5px; vertical-align: -3px; }
+#ext-legend     { margin-top: 10px; }
 .port.siptrunk  { border-style: dashed; cursor: pointer; }
 tr.row-flash td { animation: rowflash 1.3s ease-out 2; }
 @keyframes rowflash { 0% { background: rgba(25, 224, 94, .35); }
                       100% { background: transparent; } }
 .ext.registered { border-color: var(--green); }
+/* before the live states: a call's own colour wins */
+.ext.plugged    { border-color: var(--plugged); background: var(--plugged); color: var(--on-plugged); }
+.ext.plugged .lab, .ext.plugged .st { color: var(--on-plugged-dim); }
 .ext.offhook    { border-color: #ffd400; background: #ffd400; color: #1a1500; }
 .ext.offhook .lab, .ext.offhook .st { color: #4a3d00; }
 .ext.ringing    { border-color: #ffd400; animation: ringpulse .8s infinite; }

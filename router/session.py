@@ -306,8 +306,11 @@ class RouterSession:
 
     def _exec_raw(self, command, timeout=30):
         """Send one exec command, return output with echo+prompt stripped."""
-        # Drain any noise (console logging messages etc.) before sending.
-        self.transport.read_available()
+        # Drain any noise (console logging messages etc.) before sending. Telnet
+        # would wait 0.1 s for some, and the phone line test counts on speed.
+        waiting = getattr(self.transport, "waiting", None)
+        if waiting is None or waiting():
+            self.transport.read_available()
         # Ctrl-U first: kills any stale partial input left in the line
         # editor by an earlier interrupted write, which would otherwise be
         # prepended to this command and corrupt it.

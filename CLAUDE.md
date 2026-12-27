@@ -78,6 +78,25 @@ and shared sqlite over a synced folder risks corruption).
 - Static routes `name SIPTRUNK` = provider subnets + resolved signaling
   IP out the internet interface (next hop resolved from `show dhcp lease`).
 
+## What's plugged into the phone lines (`router/linetest.py`, dashboard grid)
+- `Marks` = `data/lines.json`. Evidence is "used" (LineWatcher, `monitoring.lines_sec`, all
+  routers) or "heard" (a test). An empty test clears a mark only if the line had been heard
+  before; a line known from use alone stays marked, because the test can't hear modems.
+- `check_line` tries IOS's own `test voice port 2/N phone-detection` first (IAD2430, 12.4(24)T and
+  15.1(4)M; not 12.4(15)T7). The port must be up and idle; the `line-test phone-detection` form
+  wants it shut, so don't use that one. 0.5 s for a phone, 11 s for an empty line, and the
+  session is busy meanwhile. Only where IOS refuses it does the battery test run.
+- Battery test: register write 0 to the line state, two voltage reads, write 2, look that it's back.
+  Never write to a chip that isn't in `CHIPS`, or to a line whose state isn't 0x22. Readings only
+  come out in `show logging`, which IOS rate-limits, so a lost one means try again. They are
+  taken at once but logged up to 2 s late: wait for them, don't trust log order in time.
+  The two readings must be taken within 0.13 and 0.29 s, else the line is "unsure": that's why
+  `_exec_raw` doesn't wait for telnet noise before a command.
+  A router without a log buffer (`logging buffered`) can't be tested; the page says so.
+- IOS can't tell a modem call from speech: no DSP on an FXS-to-T1 call, `InfoType=speech`.
+  2911 15.0(1)M4 keeps no call history for those calls either.
+- `command ?` through `/api/command` also submits the command if it is complete.
+
 ## Call audit (`router/callaudit.py`, Call Audit tab)
 - Pure model, no I/O: `Node` (one config + live state) -> `Network` (T1 links
   and outside systems from config.json `call_audit`) -> `report()`. app.py

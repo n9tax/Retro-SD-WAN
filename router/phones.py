@@ -1237,7 +1237,8 @@ def build_extension_grid(parsed, vp_summary, active_calls, sip_regs,
                 inuse_by_number[leg["number"]] = info
 
     call_states = call_states or {}
-    for port, peer in sorted(peer_by_port.items()):
+    for port, peer in sorted(peer_by_port.items(),
+                             key=lambda x: [int(n) for n in re.findall(r"\d+", x[0])]):
         vp = vp_summary.get(port, {})
         number = peer["destination_pattern"]
         state = classify_analog_state(call_states.get(port),

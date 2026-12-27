@@ -5,6 +5,7 @@ Both transports present the same tiny interface:
     read_available() -> bytes   # non-blocking-ish, returns b"" when idle
     close()
 """
+import select
 import socket
 
 import serial as pyserial
@@ -56,6 +57,10 @@ class TelnetTransport:
     def write(self, data: bytes):
         # Escape any literal 0xFF bytes per the telnet spec.
         self.sock.sendall(data.replace(bytes([IAC]), bytes([IAC, IAC])))
+
+    def waiting(self) -> bool:
+        """Is there anything to read (or has it hung up)? Doesn't wait."""
+        return bool(select.select([self.sock], [], [], 0)[0])
 
     def read_available(self) -> bytes:
         try:

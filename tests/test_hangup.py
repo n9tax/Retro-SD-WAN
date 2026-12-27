@@ -57,6 +57,8 @@ class Vty:
                     time.sleep(2)
                 mode = "(config)" if cmd.startswith("conf") else "" if cmd == "end" else mode
                 c.sendall(f"{cmd}\r\nR1{mode}#".encode())
+                if cmd == "show late":            # a log line after the prompt
+                    c.sendall(b"\r\n%SYS-5-NOISE\r\nR1#")
 
     def conf(self):
         return {"id": "r1", "name": "R1", "role": "router", "transport": "telnet",
@@ -77,6 +79,22 @@ def test_logout():
     time.sleep(0.1)
     assert v.log[-1] == "logout" and "DROPPED" not in v.log, v.log
     print("logout OK")
+
+
+def test_quick():
+    """No waiting before a command, and what came in meanwhile isn't its answer."""
+    v = Vty()
+    s = S.RouterSession(v.conf)
+    s.run("show clock")
+    t = time.time()
+    for _ in range(10):
+        assert s.run("show clock") == ""
+    assert time.time() - t < 0.5, time.time() - t
+    s.run("show late")
+    time.sleep(0.1)
+    assert s.run("show clock") == ""
+    s.disconnect()
+    print("quick OK")
 
 
 def test_retry():
@@ -138,6 +156,7 @@ def test_stopping_the_app():
 
 
 test_logout()
+test_quick()
 test_retry()
 test_stopping_the_app()
 print("ALL PASS")

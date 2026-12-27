@@ -1434,6 +1434,60 @@ function renderSipTrunkTile(t) {
     <div class="pd">${pd}</div>`;
 }
 
+// ---- what's plugged into the lines ----
+const DEVICE_ICONS = {
+  phone: '<path fill-rule="evenodd" d="M2 10C1 3.5 23 3.5 22 10v1.5h-5V9H7v2.5H2zM8 11h8l4 9H4zm4 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>',
+  modem: '<path fill-rule="evenodd" d="M1.5 13h21v8h-21zM4 16v2h2v-2zm4 0v2h2v-2zm4 0v2h2v-2zm6 0v2h2v-2z"/><path d="M3 7.5q3-7 6 0t6 0t6 0" fill="none" stroke="currentColor" stroke-width="2.2"/>',
+};
+const deviceIcon = (d) => DEVICE_ICONS[d]
+  ? `<svg class="ext-ico" viewBox="0 0 24 24" role="img" aria-label="${d}">${DEVICE_ICONS[d]}</svg>` : "";
+$("#ext-leg-phone").innerHTML = deviceIcon("phone") + "phone";
+$("#ext-leg-modem").innerHTML = deviceIcon("modem") + "modem";
+const markTime = (ts) => new Date(ts * 1000).toLocaleString([],
+  { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+function lineWords(l) {
+  if (!l) return "not checked yet";
+  if (l.how === "registered") return "phone is registered";
+  if (l.device) return `${l.device} ${l.how === "heard" ? "found" : "last used"} ${markTime(l.at)}`;
+  return `nothing found ${markTime(l.tested)}`;
+}
+const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+function checkWords(c) {
+  if (!c) return "";
+  if (c.running) return c.port ? `checking ${c.port} (${c.done + 1} of ${c.total})` : "starting the check…";
+  if (c.cant) return `This router can't be tested: ${c.cant}. Its lines turn blue once they are used.`;
+  const counts = [`${plural(c.heard, "phone")} found`, `${plural(c.empty, "line")} with nothing heard`];
+  if (c.in_use) counts.push(`${c.in_use} in use`);
+  if (c.unsure) counts.push(`${c.unsure} unsure`);
+  if (c.skipped) counts.push(`${c.skipped} skipped (${c.reason})`);
+  return (c.error ? `Check stopped: ${c.error}. So far: ` : `Checked ${markTime(c.finished)}: `) + counts.join(", ");
+}
+function renderCheck(d) {
+  $("#ext-check").hidden = $("#ext-clear").hidden = !d.phone_lines;
+  $("#ext-legend").hidden = !d.phone_lines;
+  $("#ext-check").disabled = $("#ext-clear").disabled = !!d.check?.running;
+  $("#ext-check-note").textContent = checkWords(d.check);
+}
+$("#ext-check").addEventListener("click", async () => {
+  const dev = DEVICE;
+  try {
+    let { check } = await api("/api/phones/check", { body: {} });
+    while (check?.running && DEVICE === dev) {
+      renderCheck({ phone_lines: true, check });
+      await new Promise((r) => setTimeout(r, 1000));
+      ({ check } = await api("/api/phones/check"));
+    }
+    if (DEVICE === dev) await loadExtGrid();
+  } catch (e) { toast(e.message, true); }
+});
+$("#ext-clear").addEventListener("click", async (e) => {
+  if (!confirm("Forget which lines have a phone or modem on this router?")) return;
+  await busy(e.target, async () => {
+    await api("/api/phones/check/clear", { body: {} });
+    await loadExtGrid();
+  });
+});
+
 async function loadExtGrid() {
   const isRouter = deviceRole() === "router";
   $("#ext-grid-panel").style.display = isRouter ? "" : "none";
@@ -1464,9 +1518,11 @@ async function loadExtGrid() {
     let st = label[x.state] || x.state;
     if (x.state === "connected")
       st = (x.direction || "connected") + " " + (x.peer || "");
+    if (x.state === "idle" && x.line && !x.line.device) st = "nothing heard";
     return `
-    <div class="ext ${x.state}" data-kind="${x.kind}" data-where="${x.where || ""}"
-      data-num="${x.number}" title="${x.kind} @ ${x.where} — ${x.oper} — click to configure">
+    <div class="ext${x.line?.device ? " plugged" : ""} ${x.state}" data-kind="${x.kind}" data-where="${x.where || ""}"
+      data-num="${x.number}" title="${x.kind} @ ${x.where} — ${x.oper} — ${lineWords(x.line)} — click to configure">
+      ${deviceIcon(x.line?.device)}
       <div class="num">${x.number}</div>
       <div class="lab">${x.label || x.where}</div>
       <div class="st">${st}</div>
@@ -1475,6 +1531,7 @@ async function loadExtGrid() {
   $$("#ext-grid .ext").forEach((el) =>
     el.addEventListener("click", () => gotoExtension(el.dataset)));
   renderSipTrunkTile(d.sip_trunk);
+  renderCheck(d);
 
   // trunk timeslot strip
   if (d.pri) {
