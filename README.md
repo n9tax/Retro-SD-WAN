@@ -288,6 +288,23 @@ filters for device, level and time, and a search where every word must match.
   changed on the page. The time shown is when a message came in, not what the device's clock said.
 - Port 514 needs a right that `install.sh --service` gives the service. Without it the tab says so.
 
+## Show map
+
+`/map` (or *Show Map* in the menu) is a page of its own for a big screen: the floor plan to scale,
+every table lit in the colours of the dashboard's phone tiles. Left alone for a few seconds, only
+the map stays. Click a table for its number, router port and phone.
+
+- A table's number is its pod's first digits plus the table number: IBM table 7 is 4207. The
+  first digits come from the routers' descriptions (`IBM Table 1` on 4201), else from the first
+  two letters on a phone's keypad. Both can be changed, and any table can get a number of its own.
+- A dashed table has a number that no router knows. A faint one belongs to a router that isn't answering.
+- *Edit* has 8' and 6' tables, walls, text and pods. Tables snap to each other; double-click picks
+  a whole pod to move, turn or copy. Everything can be undone until you leave the editor.
+- *Import DXF* reads a floor plan from a CAD program. Tables have to be closed rectangles with
+  their number inside, and the pod's name in the middle of its tables. If the file has several
+  plans, you choose one.
+- There can be several maps. The routers are asked only while somebody has a map open.
+
 ## RADIUS
 
 A small RADIUS server is built in, so one list of people opens the dial-in modems and the
@@ -419,6 +436,7 @@ router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
 router/pbx.py          the phone system: data/pbx.json -> Asterisk's files, loaded and checked
 router/syslog.py       the log server; messages in data/syslog.sqlite
+router/showmap.py      show maps in data/showmap.json, reads DXF drawings (page: static/showmap.*)
 router/radius.py       the RADIUS server; users in data/radius.json, records in data/radius.sqlite
 router/aaa.py          moves a router's or switch's sign-in to it, with a way back
 router/logins.py       one local login on every device, proven before the old ones go

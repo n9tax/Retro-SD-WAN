@@ -26,6 +26,7 @@ and shared sqlite over a synced folder risks corruption).
 - `config.json` — devices, passwords, dial plan, SIP trunk creds (Telnyx)
 - `data/directory.json` — 266-entry show phone directory
 - `data/cdr.sqlite` — billing DB (deliberately fresh on a new machine)
+- `data/showmap.json` — the show maps (drawn or imported in /map)
 - `media/*.au` — IVR audio (already on router flash; only needed to re-push)
 
 ## Hardware / network
@@ -369,6 +370,15 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - `apply()` counts on IOS sending SYS-5-CONFIG_I when config mode ends: that's the proof it works.
 - HiPer ARC: `list syslogs`, `add syslog IP loglevel common`, `delete syslog IP`. Says
   `At 01:06:44, Facility "IP", Level "COMMON":: text`.
+
+## Show map — router/showmap.py, static/showmap.{html,css,js}, /map
+- Own page without app.js. Inches, y down. Table `number: null` = pod prefix + 2-digit label
+  (`number_of()` here, `numberOf()` in the page: keep them the same); `""` = no phone on purpose.
+- States come from `_ext_grid()`, the same code as the dashboard's grid, so they always agree.
+  `ShowWatcher` polls every 2 s, only routers that have a number on a map, only while it's looked at.
+- MOS and MOTOROLA both dial 67: routers use 67 and 68, so prefixes come from descriptions first.
+- `rev` guards against two editors; view mode reloads when somebody saved.
+- The user's own floor plans stay out of the repo (public mirror); tests draw their own.
 
 ## RADIUS and AAA — router/radius.py, router/aaa.py
 - Own server in plain Python (PAP, CHAP, Message-Authenticator, accounting);

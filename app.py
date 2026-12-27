@@ -50,6 +50,7 @@ from router import netmap as netmapmod
 from router import pbx as pbxmod
 from router import pbxaudio
 from router import radius as radiusmod
+from router import showmap as showmapmod
 from router import syslog as syslogmod
 from router import snmp as snmpmod
 from router import traffic as trafficmod
@@ -3924,17 +3925,15 @@ def api_phones_directory():
     return jsonify({"entries": _load_directory()})
 
 
-@app.route("/api/phones/status")
-def api_phones_status():
-    dev = req_device("router")
-    parsed = parsed_or_refresh(dev)
-    sess = hub.session(dev)
+def _ext_grid(dev, parsed, sess, sip=True):
+    """What every extension of a router is doing right now, for the dashboard
+    and the show map. -> (extensions, the answers it came from)"""
     vp_raw = sess.run("show voice port summary", timeout=60)
     vp = phonesmod.parse_voice_port_summary(vp_raw)
     calls_raw = sess.run("show call active voice brief", timeout=60)
     calls = phonesmod.parse_active_calls_brief(calls_raw)
     _note_lines(dev, vp_raw, calls_raw)
-    reg_raw = sess.run("show sip-ua status registrar", timeout=60)
+    reg_raw = sess.run("show sip-ua status registrar", timeout=60) if sip else ""
     regs = phonesmod.parse_sip_registrar(reg_raw)
     call_states = phonesmod.parse_voice_call_summary(
         sess.run("show voice call summary", timeout=60))
@@ -3949,14 +3948,14 @@ def api_phones_status():
     # red until the caller hangs up. Reorder itself is too transient to poll.
     now = time.time()
     for x in grid:
-        prev_state, since = _EXT_PREV.get(x["number"], (None, now))
+        prev_state, since = _EXT_PREV.get((dev, x["number"]), (None, now))
         if x["kind"] == "analog" and x["state"] == "offhook":
             if prev_state in ("connected", "failed"):
                 x["state"] = "failed"
             elif prev_state == "offhook" and now - since > 20:
                 x["state"] = "failed"
         keep_since = since if x["state"] == prev_state else now
-        _EXT_PREV[x["number"]] = (x["state"], keep_since)
+        _EXT_PREV[dev, x["number"]] = (x["state"], keep_since)
 
     lines = _lines.get(dev)
     for x in grid:
@@ -3964,6 +3963,16 @@ def api_phones_status():
             x["line"] = lines.get(x["where"])
         elif x["state"] != "unregistered":
             x["line"] = {"device": "phone", "how": "registered", "at": None, "tested": None}
+    return grid, {"ports": vp_raw, "calls": calls, "states": call_states, "regs": regs, "reg_raw": reg_raw}
+
+
+@app.route("/api/phones/status")
+def api_phones_status():
+    dev = req_device("router")
+    parsed = parsed_or_refresh(dev)
+    sess = hub.session(dev)
+    grid, got = _ext_grid(dev, parsed, sess)
+    vp_raw, calls, call_states, regs, reg_raw = (got[k] for k in ("ports", "calls", "states", "regs", "reg_raw"))
 
     # PRI timeslot picture
     pri_slots = None
@@ -4136,6 +4145,136 @@ class LineWatcher:
 
 
 _line_watcher = LineWatcher()
+
+
+# ---------------- show maps: the floor plan, tables lit by their lines ----------------
+
+_showmaps = showmapmod.Store(os.path.join(DATA_DIR, "showmap.json"))
+
+
+class ShowWatcher:
+    """Reads the routers that serve the tables of a map, only while somebody
+    looks at one, and once for however many browsers do."""
+    EVERY, KEEP = 2.0, 15         # seconds between readings; without a look before it stops
+    WHO = 60                      # seconds between looks at which router has which number
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seen, self.threads = 0.0, {}
+        self.asked, self.asked_at, self.devs = None, 0.0, set()
+        self.got = {}             # device -> {at, error, numbers: {number: extension}}
+
+    @staticmethod
+    def lines():
+        """[(device, number, description)] of every analog line and phone, from
+        what is known of the routers' configs."""
+        out = []
+        for d in ios_devices():
+            if d.get("role") != "router":
+                continue
+            parsed = (hub.dev_state(d["id"]) or {}).get("parsed")
+            if not parsed and (vers := _backups.versions(d["id"])):
+                parsed = parse_running_config(_backups.read(d["id"], vers[-1]["id"]))
+            if parsed:
+                out += [(d["id"], x["number"], x["label"]) for x in phonesmod.build_extension_grid(parsed, {}, {}, {}, {}, {})]
+        return out
+
+    def look(self, numbers):
+        """-> {device: its latest reading}, for the devices that have these numbers"""
+        with self.lock:
+            self.seen = now = time.time()
+            if now - self.asked_at > self.WHO or numbers != self.asked:
+                self.asked, self.asked_at, self.devs = numbers, now, {d for d, n, _ in self.lines() if n in numbers}
+            for dev in self.devs:
+                if not (self.threads.get(dev) and self.threads[dev].is_alive()):
+                    self.threads[dev] = threading.Thread(target=self._loop, args=(dev,), daemon=True)
+                    self.threads[dev].start()
+            return {d: self.got.get(d) for d in self.devs}
+
+    def read(self, dev):
+        try:
+            parsed = parsed_or_refresh(dev)
+            sip = bool(parsed.get("voice_register_pools") or parsed.get("ephones"))
+            grid, _ = _ext_grid(dev, parsed, hub.session(dev), sip=sip)
+            self.got[dev] = {"at": time.time(), "error": None, "numbers": {x["number"]: x for x in grid}}
+        except Exception as e:
+            self.got[dev] = {**(self.got.get(dev) or {"at": None, "numbers": {}}), "error": str(e)}
+
+    def _loop(self, dev):
+        while time.time() - self.seen < self.KEEP and dev in self.devs:
+            t0 = time.time()
+            self.read(dev)
+            wait = self.EVERY if not self.got[dev]["error"] else 10
+            time.sleep(max(.5, wait - (time.time() - t0)))
+
+
+_show_watcher = ShowWatcher()
+
+
+@app.route("/map")
+def page_showmap():
+    return send_from_directory(app.static_folder, "showmap.html")
+
+
+@app.route("/api/showmap")
+def api_showmap():
+    """?id= a map, else the one saved last."""
+    return jsonify({"maps": _showmaps.list(), "map": _showmaps.get(request.args.get("id"))})
+
+
+@app.route("/api/showmap/live")
+def api_showmap_live():
+    m = _showmaps.get(request.args.get("id"))
+    if not m:
+        return api_error("no such map", 404)
+    pods = {p["id"]: p for p in m["pods"]}
+    wanted = {showmapmod.number_of(t, pods) for t in m["tables"]} - {""}
+    got, names = _show_watcher.look(_showmaps.numbers()), {d["id"]: d["name"] for d in load_settings()["devices"]}
+    numbers = {}
+    for dev, r in got.items():
+        for n, x in ((r or {}).get("numbers") or {}).items():
+            if n in wanted:
+                numbers[n] = {**x, "router": names.get(dev), "stale": bool(r["error"])}
+    for dev, n, label in _show_watcher.lines() if not all(r and r["at"] for r in got.values()) else []:
+        if n in wanted and n not in numbers:            # not read yet
+            numbers[n] = {"number": n, "label": label, "state": "wait", "router": names.get(dev), "stale": False}
+    return jsonify({"numbers": numbers, "routers": [
+        {"name": names.get(d), "error": (r or {}).get("error"), "read": bool(r)} for d, r in got.items()]})
+
+
+@app.route("/api/showmap/prefix")
+def api_showmap_prefix():
+    return jsonify({"prefix": showmapmod.prefix_for(request.args.get("name"), [(n, d) for _, n, d in _show_watcher.lines()])})
+
+
+@app.route("/api/showmap/import", methods=["POST"])
+def api_showmap_import():
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return api_error("no file came along", 400)
+    raw = f.read(20_000_001)
+    if len(raw) > 20_000_000:
+        return api_error("that drawing is over 20 MB", 400)
+    if raw[:4] == b"AC10" or f.filename.lower().endswith(".dwg"):
+        return api_error("that's a DWG file; save the drawing as DXF first", 400)
+    return jsonify({"drawings": showmapmod.drawings(raw.decode("utf-8", "replace"),
+                                                    [(n, d) for _, n, d in _show_watcher.lines()])})
+
+
+@app.route("/api/showmap/save", methods=["POST"])
+def api_showmap_save():
+    b = request.json or {}
+    m = _showmaps.save(b.get("map"), b.get("id"), b.get("rev"))
+    print(f"[showmap] {g.user['name'] if g.user else 'someone'} saved {m['name']}: {len(m['tables'])} tables", flush=True)
+    return jsonify({"map": m, "maps": _showmaps.list()})
+
+
+@app.route("/api/showmap/delete", methods=["POST"])
+def api_showmap_delete():
+    mid = (request.json or {}).get("id")
+    _showmaps.delete(mid)
+    print(f"[showmap] {g.user['name'] if g.user else 'someone'} deleted {mid}", flush=True)
+    return jsonify({"maps": _showmaps.list()})
 
 
 def _run_line_check(dev, job):

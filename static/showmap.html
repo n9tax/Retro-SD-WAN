@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Show map · Retro SD-WAN</title>
+<script src="theme.js"></script>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="showmap.css">
+</head>
+<body class="show">
+<svg id="sm" xmlns="http://www.w3.org/2000/svg" tabindex="0" aria-label="floor plan">
+  <g id="sm-walls"></g><g id="sm-tables"></g><g id="sm-names"></g><g id="sm-over"></g>
+</svg>
+<p id="sm-empty" hidden></p>
+
+<div id="sm-top" class="hud">
+  <a href="/" title="Back to Retro SD-WAN">&#9742;</a>
+  <select id="sm-pick" title="Which map"></select>
+  <span id="sm-dirty" hidden>not saved</span>
+  <span class="grow"></span>
+  <button id="sm-fit" class="small">Fit</button>
+  <button id="sm-edit" class="small">Edit</button>
+  <button id="sm-full" class="small accent">Full screen</button>
+</div>
+
+<div id="sm-tools" class="hud" hidden>
+  <button data-tool="select" title="Pick and move things (V). Drag a box to pick several, Shift adds, double-click picks the whole pod">Select</button>
+  <button data-tool="t8" title="Place 8-foot tables (8). R turns them">8&prime; table</button>
+  <button data-tool="t6" title="Place 6-foot tables (6). R turns them">6&prime; table</button>
+  <button data-tool="wall" title="Draw walls (W): click the corners, double-click or Enter ends. Alt: any angle">Wall</button>
+  <button data-tool="text" title="Write something on the floor (T)">Text</button>
+  <hr>
+  <button data-act="turn" title="Turn a quarter (R)">Turn</button>
+  <button data-act="copy" title="Copy what is picked (Ctrl+D); a whole pod becomes a new pod">Copy</button>
+  <button data-act="del" class="danger" title="Delete what is picked (Del)">Delete</button>
+  <hr>
+  <button data-act="undo" title="Ctrl+Z">Undo</button>
+  <button data-act="redo" title="Ctrl+Y">Redo</button>
+  <hr>
+  <button data-act="import" title="A floor plan from a CAD program, saved as DXF">Import DXF</button>
+  <button data-act="new">New map</button>
+  <button data-act="as" title="Keep the old one and save this under another name">Save as&hellip;</button>
+  <button data-act="drop" class="danger" title="Delete this whole map">Delete map</button>
+  <button data-act="save" class="accent" title="Ctrl+S">Save</button>
+  <input id="sm-file" type="file" accept=".dxf" hidden>
+</div>
+
+<div id="sm-props" class="hud" hidden></div>
+<div id="sm-info" class="hud" hidden></div>
+
+<div id="sm-status" class="hud">
+  <span id="sm-counts"></span>
+  <span class="legend">
+    <i class="k plugged"></i>phone found <i class="k offhook"></i>off hook <i class="k ringing"></i>ringing
+    <i class="k connected"></i>in a call <i class="k failed"></i>call failed <i class="k idle"></i>nothing heard
+    <i class="k none"></i>no line
+  </span>
+  <span id="sm-bad" class="bad"></span>
+</div>
+<div id="toast"></div>
+<script src="showmap.js"></script>
+</body>
+</html>
