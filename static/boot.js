@@ -15,6 +15,7 @@ const TAB_LOADERS = {
   tcusers: loadTcUsers,
   tcset: loadTcSettings,
   radius: loadRadius,
+  logs: loadLogs,
   pbxlines: loadPbxLines,
   pbxroutes: loadPbxRoutes,
   pbxflow: loadPbxFlow,

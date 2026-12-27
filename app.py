@@ -50,6 +50,7 @@ from router import netmap as netmapmod
 from router import pbx as pbxmod
 from router import pbxaudio
 from router import radius as radiusmod
+from router import syslog as syslogmod
 from router import snmp as snmpmod
 from router import traffic as trafficmod
 from router import unifi as unifimod
@@ -121,6 +122,9 @@ DEFAULT_SETTINGS = {
     # every device's running-config, automatically every interval_hours (and
     # on demand), keeping the last `keep` versions
     "backups": {"enabled": True, "interval_hours": 24, "keep": 100},
+    # the log server (router/syslog.py): how long messages are kept, and how
+    # big their file may get before the oldest go sooner
+    "syslog": {"enabled": True, "days": 30, "max_mb": 2000, "port": 514},
     # goes in front of a port's description when it is shut here, and comes
     # off when it is enabled; earlier = messages used before, known ones too
     "port_shut": {"message": "UNUSED", "keep_old": True, "earlier": []},
@@ -274,6 +278,8 @@ class DeviceHub:
             self.closing = True
             sessions = list(self.sessions.values())
             self.sessions.clear()
+        for s in sessions:               # a request still holding one must not log in again
+            s.closed = True
 
         def bye(s):
             try:
@@ -527,7 +533,7 @@ def _public_user(u):
 
 def _need_admin():
     if not (g.user and g.user.get("admin")):
-        return api_error("only an admin can manage users", 403)
+        return api_error("only an admin can do this", 403)
 
 
 @app.route("/api/account")
@@ -768,6 +774,118 @@ def api_radius_gear():
         _radius_store.remove_client(host)
     print(f"[radius] {g.user['name']}: {conf['name']} {'now asks RADIUS' if r['ok'] else 'NOT moved: ' + r['error']}", flush=True)
     return jsonify({**out, **r})
+
+
+# ---------------- log server ----------------
+
+def _syslog_conf():
+    return load_settings()["syslog"]
+
+
+_syslog = syslogmod.Server(syslogmod.Log(os.path.join(DATA_DIR, "syslog.sqlite"),
+                                         _syslog_conf()["days"], _syslog_conf()["max_mb"]), int(_syslog_conf()["port"]))
+atexit.register(_syslog.stop)            # what came in last goes to disk
+
+
+@app.route("/api/logs")
+def api_logs():
+    """?who=<device id or address>&level=0-7&q=words&hours=&before=<id>&after=<id>"""
+    a = request.args
+    num = lambda k, default, lo, hi: min(hi, max(lo, a.get(k, default, type=int)))         # noqa: E731
+    names = {_dev_host(d): d["name"] for d in load_settings()["devices"] if _dev_host(d)}
+    who = a.get("who") or None
+    if who and who in hub.ids():
+        who = _dev_host(hub.device_conf(who)) or "-"
+    limit = num("limit", 200, 1, 1000)
+    rows = _syslog.log.find([who] if who else None, num("level", 7, 0, 7), a.get("q", ""), num("hours", 0, 0, 87600),
+                            num("before", 0, 0, 1 << 60), num("after", 0, 0, 1 << 60), limit)
+    return jsonify({"rows": [{**r, "who": names.get(r["ip"]) or r["host"] or r["ip"]} for r in rows],
+                    "more": len(rows) == limit})
+
+
+@app.route("/api/logs/state")
+def api_logs_state():
+    heard, gear = _syslog.log.senders(), []
+    for d in load_settings()["devices"]:
+        if d.get("role") not in ("router", "switch", "tc", "unifi") or not _dev_host(d):
+            continue
+        raw = (hub.dev_state(d["id"]) or {}).get("raw_config")
+        if not raw and (vers := _backups.versions(d["id"])):
+            raw = _backups.read(d["id"], vers[-1]["id"])
+        gear.append({"id": d["id"], "name": d["name"], "address": _dev_host(d), "role": d["role"],
+                     "to": syslogmod.sends_to(raw) if raw and d["role"] in ("router", "switch") else None,
+                     **heard.pop(_dev_host(d), {})})
+    c = _syslog_conf()
+    return jsonify({"running": _syslog.running, "error": _syslog.error, "lost": _syslog.lost, "enabled": c["enabled"],
+                    "days": c["days"], "max_mb": c["max_mb"], "size_mb": round(_syslog.log.size_mb(), 1), "port": _syslog.port,
+                    "admin": bool(g.user and g.user.get("admin")), "gear": gear,
+                    "others": [{"id": ip, "name": x["host"] or ip, "address": ip, **x} for ip, x in heard.items()]})
+
+
+@app.route("/api/logs/settings", methods=["POST"])
+def api_logs_settings():
+    if no := _need_admin():
+        return no
+    b, s = request.json or {}, load_settings()
+    c = s["syslog"]
+    for k, lo, hi in (("days", 1, 3650), ("max_mb", 10, 100000)):
+        if k in b:
+            if not isinstance(b[k], int) or not lo <= b[k] <= hi:
+                raise ValidationError(f"{'days' if k == 'days' else 'the size limit'}: a number from {lo} to {hi}")
+            c[k] = b[k]
+    if "enabled" in b:
+        c["enabled"] = bool(b["enabled"])
+        if c["enabled"]:
+            _syslog.start()
+            if not _syslog.running:
+                return api_error(_syslog.error, 409)
+        else:
+            _syslog.stop()
+    save_settings(s)
+    _syslog.log.days, _syslog.log.max_mb = c["days"], c["max_mb"]
+    _syslog.log.tidy(force=True)
+    print(f"[logs] {g.user['name']} set {c}", flush=True)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/logs/point", methods=["POST"])
+def api_logs_point():
+    """{device, preview}: let a device send its log here, and nowhere else. Saved
+    once one of its messages has come in, unless that would also save changes
+    somebody made earlier and hasn't saved."""
+    if no := _need_admin():
+        return no
+    if not _syslog.running:
+        return api_error("switch the log server on first", 409)
+    b, dev = request.json or {}, (request.json or {}).get("device")
+    conf = hub.device_conf(dev)
+    host = _dev_host(conf)
+    if conf.get("role") not in ("router", "switch", "tc") or not host:
+        return api_error("this one has to be set up on the device itself", 400)
+    sess, me, waiting = hub.session(dev), _our_address(host), []
+    if conf["role"] == "tc":
+        old = [a for a in re.findall(r"(?m)^\s*(\d+\.\d+\.\d+\.\d+)\s", sess.run("list syslogs"))]
+        cmds = [f"delete syslog {a}" for a in old if a != me] + ([] if me in old else [f"add syslog {me} loglevel common"])
+        if b.get("preview") or not cmds:
+            return jsonify({"ok": True, "commands": cmds, "gone": [a for a in old if a != me]})
+        _, errors = sess.apply_config(cmds)
+        r = {"ok": not errors, "undone": False, "error": "; ".join(f"{e['command']}: {e['output']}" for e in errors) or None}
+    else:
+        sess.retry_now()
+        running = sess.run("show running-config", timeout=90)
+        p = syslogmod.plan(running, host, me)
+        cmds = p["commands"]
+        waiting = syslogmod.unsaved(running, sess.run("show startup-config", timeout=90))
+        if b.get("preview"):
+            return jsonify({"ok": True, "commands": cmds, "gone": p["gone"], "unsaved": len(waiting)})
+        t = time.time()
+        r = syslogmod.apply(sess, p, lambda: _syslog.wait_for(host, t, 20))
+    r["unsaved"] = len(waiting)
+    r["saved"] = bool(r["ok"] and not waiting and sess.save_config())
+    if r["ok"] and conf["role"] != "tc":
+        _backup_device(dev, int(load_settings()["backups"]["keep"]))    # "Sends to" reads it after a restart
+    print(f"[logs] {g.user['name']}: {conf['name']} {'sends its log here' if r['ok'] else 'NOT pointed here: ' + r['error']}", flush=True)
+    return jsonify({**r, "commands": cmds})
 
 
 @app.route("/")
@@ -4799,4 +4917,7 @@ if __name__ == "__main__":
     if _radius_store.read()["enabled"]:
         _radius.start()
         print("RADIUS server: " + (_radius.error or "on"), flush=True)
+    if s["syslog"]["enabled"]:
+        _syslog.start()
+        print("log server: " + (_syslog.error or f"on, port {_syslog.port}"), flush=True)
     app.run(host=host, port=port, threaded=True, ssl_context=ctx)

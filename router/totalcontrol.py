@@ -72,6 +72,7 @@ class ArcSession:
         self.last_error = None
         self._prompt = None
         self._pushback = b""
+        self.closed = False         # the app is stopping: stay logged out
 
     @property
     def connected(self):
@@ -82,6 +83,8 @@ class ArcSession:
 
     def connect(self, kind=None):
         with self.lock:
+            if self.closed:
+                raise TcError("the app is shutting down")
             self.disconnect()
             cfg = self._get_settings()
             kind = kind or cfg.get("transport", "telnet")

@@ -142,6 +142,10 @@ def explain_ssh_error(text):
                 "and set 'ip ssh version 2'")
     if "permission denied" in t:
         return "the device rejected the login"
+    if "timed out" in t:
+        return ("no answer on the SSH port. If it does answer a ping, a firewall in between may be "
+                "blocking us for logging in too often (UniFi lists that under Threats); "
+                "that ends by itself after some quiet minutes")
     return ""
 
 

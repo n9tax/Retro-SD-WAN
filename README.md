@@ -267,6 +267,22 @@ Pick the chassis in the dropdown at the top and three tabs appear:
   - To change all modems of a card, change one template and press **Give to its modems**, or
     tick *to every modem on this card*.
 
+## Logs
+
+The app is a log server (syslog) for all the gear: routers, switches, the Total Control, and
+anything else that can send to UDP 514. The **Logs** tab shows messages as they come in, with
+filters for device, level and time, and a search where every word must match.
+
+- *Point here* makes a router, switch or Total Control send its log to this server and to no
+  other. It keeps the address the app knows it by as the sender, so messages carry the right
+  name. The config is saved once a message has arrived, unless the device has other unsaved
+  changes; if none arrives, the old settings go back.
+  A Total Control isn't checked: it may have nothing to say for hours.
+- Other gear (UniFi, Linux) is set up on the device itself and shows up by the name it sends.
+- Messages are kept 30 days, or until they take 2000 MB, whichever comes first. Both can be
+  changed on the page. The time shown is when a message came in, not what the device's clock said.
+- Port 514 needs a right that `install.sh --service` gives the service. Without it the tab says so.
+
 ## RADIUS
 
 A small RADIUS server is built in, so one list of people opens the dial-in modems and the
@@ -397,6 +413,7 @@ router/callaudit.py  follows calls across routers on paper (Call Audit tab)
 router/circuits.py   circuit IDs, and the router descriptions that carry them
 router/totalcontrol.py  Total Control: HiPer ARC over telnet, NMC over SNMP
 router/pbx.py          the phone system: data/pbx.json -> Asterisk's files, loaded and checked
+router/syslog.py       the log server; messages in data/syslog.sqlite
 router/radius.py       the RADIUS server; users in data/radius.json, records in data/radius.sqlite
 router/aaa.py          moves a router's or switch's sign-in to it, with a way back
 router/logins.py       one local login on every device, proven before the old ones go

@@ -29,6 +29,7 @@ assert "modulus 2048" in explain_ssh_error(
     "Unable to negotiate with 10.1.1.1 port 22: no matching host key type found. Their offer: ssh-dss")
 assert "rejected" in explain_ssh_error("user@10.1.1.1: Permission denied (password).")
 assert explain_ssh_error("ssh: connect to host 10.1.1.1 port 22: Connection refused") == ""
+assert "firewall" in explain_ssh_error("ssh: connect to host 10.1.1.1 port 22: Connection timed out")
 print("explanations OK")
 
 

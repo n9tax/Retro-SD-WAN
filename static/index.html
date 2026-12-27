@@ -50,6 +50,7 @@
   <button data-tab="pbxmail" data-roles="pbx">Voicemail</button>
   <button data-tab="pbxroutes" data-roles="pbx">Dial Patterns</button>
   <button data-tab="radius" data-roles="router,switch,unifi,tc,pbx">RADIUS</button>
+  <button data-tab="logs" data-roles="router,switch,unifi,tc,pbx">Logs</button>
   <button data-tab="netmap" data-roles="router,switch,unifi">Map</button>
   <button data-tab="unifi" data-roles="unifi">Ports &amp; Devices</button>
   <button data-tab="ufclients" data-roles="unifi">Clients</button>
@@ -644,6 +645,38 @@
       <table id="rd-sessions"><thead><tr><th>User</th><th>Where</th><th>From</th><th>Address</th><th>Started</th><th>Lasted</th><th>Down / up</th><th>Ended</th></tr></thead><tbody></tbody></table>
       <h2>Sign-ins</h2>
       <table id="rd-logins"><thead><tr><th>When</th><th>User</th><th>Where</th><th>From</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section id="tab-logs" class="tab">
+    <div class="panel">
+      <h2>Logs <span id="lg-state" class="tc-pill"></span>
+        <button id="lg-switch" class="small"></button> <button id="lg-refresh" class="small">&#8635;</button></h2>
+      <p id="lg-lost" class="hint bad" hidden></p>
+      <div class="form-row">
+        <label>From <select id="lg-who"><option value="">everything</option></select></label>
+        <label>Show <select id="lg-level">
+          <option value="7">all messages</option><option value="6">without debug</option>
+          <option value="5">notices and worse</option><option value="4">warnings and worse</option>
+          <option value="3">errors and worse</option><option value="2">critical only</option></select></label>
+        <label>Since <select id="lg-hours"><option value="0">the beginning</option><option value="1">1 hour ago</option>
+          <option value="24">1 day ago</option><option value="168">1 week ago</option></select></label>
+        <label>Search <input id="lg-q" type="search" placeholder="updown 0/3/0" style="width:16em" autocomplete="off"></label>
+        <label class="checkbox"><input id="lg-live" type="checkbox" checked> live</label>
+      </div>
+      <div class="table-scroll"><table id="lg-table"><thead><tr><th>Received</th><th>From</th><th>Level</th><th>Code</th><th>Message</th></tr></thead><tbody></tbody></table></div>
+      <button id="lg-older" class="small" hidden>Older messages</button>
+    </div>
+    <div class="panel">
+      <h2>Who sends its log here <button id="lg-all" class="accent small">Point all gear here</button></h2>
+      <p class="hint">Point here: the device sends its log to this server and to nobody else.</p>
+      <pre id="lg-told" class="mono-block" hidden></pre>
+      <div class="table-scroll"><table id="lg-gear"><thead><tr><th>Name</th><th>Address</th><th>Last message</th><th>Last 24 h</th><th>Errors</th><th>Sends to</th><th></th></tr></thead><tbody></tbody></table></div>
+      <div id="lg-keep" class="form-row">
+        <label>Keep for <span><input id="lg-days" type="number" min="1" max="3650" style="width:5em"> days</span></label>
+        <label>but never more than <span><input id="lg-max" type="number" min="10" max="100000" style="width:6em"> MB</span></label>
+        <button id="lg-save" class="small">Save</button> <span id="lg-size" class="hint"></span>
+      </div>
     </div>
   </section>
 
@@ -1809,6 +1842,7 @@
 <script src="account.js"></script>
 <script src="tcsettings.js"></script>
 <script src="radius.js"></script>
+<script src="logs.js"></script>
 <script src="onelogin.js"></script>
 <script src="pbx.js"></script>
 <script src="pbxflow.js"></script>

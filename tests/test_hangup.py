@@ -116,7 +116,40 @@ def test_retry():
     v.refuse, s._retry_at = False, time.time() - 1      # the wait is over
     assert s.run("show clock") == "" and s.last_error is None
     s.disconnect()
+
+    # no answer at all: wait longer each time, start over once it answers
+    def silent(*_):
+        raise OSError("timed out")
+    real, S.TelnetTransport = S.TelnetTransport, silent
+    waits = []
+    for _ in range(7):
+        s.retry_now()
+        fails()
+        waits.append(round(s._retry_at - time.time()))
+    S.TelnetTransport = real
+    assert waits == [15, 30, 60, 120, 240, 300, 300], waits
+    s.retry_now()
+    s.run("show clock")
+    assert s._silent == 0
+    s.disconnect()
     print("retry OK")
+
+
+def test_stays_out():
+    """A request that got its session before the app began to stop."""
+    v = Vty()
+    s = S.RouterSession(v.conf)
+    s.run("show clock")
+    s.closed = True
+    s.hang_up()
+    try:
+        s.run("show clock")
+        raise SystemExit("it logged in again")
+    except S.RouterError as e:
+        assert "shutting down" in str(e), e
+    time.sleep(0.1)
+    assert v.calls == 1 and v.log[-1] == "logout", (v.calls, v.log)
+    print("stays out OK")
 
 
 def test_stopping_the_app():
@@ -158,5 +191,6 @@ def test_stopping_the_app():
 test_logout()
 test_quick()
 test_retry()
+test_stays_out()
 test_stopping_the_app()
 print("ALL PASS")

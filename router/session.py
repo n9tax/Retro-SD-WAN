@@ -47,7 +47,11 @@ BENIGN_RE = re.compile(
 # After a failed connection, how long until a page may cause another attempt.
 # An open page asks every few seconds; without this it keeps knocking on a
 # router that is trying to recover. Buttons (retry_now) don't wait.
+# No answer at all doubles the wait each time, up to five minutes: a firewall
+# with intrusion prevention takes steady SSH attempts for a break-in, and every
+# new one keeps its block going.
 RETRY_AFTER = 15
+RETRY_MAX = 300
 
 
 class RouterError(Exception):
@@ -69,6 +73,8 @@ class RouterSession:
         self.mode = ""
         self._synced = False        # got to a prompt on this transport
         self._retry_at = 0
+        self._silent = 0            # connections in a row that got no answer
+        self.closed = False         # the app is stopping: stay logged out
 
     # ---------- connection ----------
 
@@ -81,6 +87,8 @@ class RouterSession:
 
     def connect(self, kind=None):
         with self.lock:
+            if self.closed:
+                raise RouterError("the app is shutting down")
             self.disconnect()
             cfg = self._get_settings()
             kind = kind or cfg.get("transport", "serial")
@@ -109,9 +117,10 @@ class RouterSession:
             except Exception as e:
                 self.disconnect()
                 self.last_error = str(e)
-                self._retry_at = time.time() + RETRY_AFTER
+                self._silent = self._silent + 1 if re.search(r"timed out|no answer", str(e)) else 0
+                self._retry_at = time.time() + min(RETRY_MAX, RETRY_AFTER * 2 ** max(0, self._silent - 1))
                 raise RouterError(f"connect failed: {e}") from e
-            self.last_error = None
+            self.last_error, self._silent = None, 0
             return self.describe()
 
     def disconnect(self):
@@ -125,8 +134,7 @@ class RouterSession:
 
     def _log_out(self, wait=1.5):
         """Let the router end the session. A connection that is just dropped
-        can leave it retrying a dead peer; the likely reason a 2911 on 15.0
-        took no new SSH logins for 20 minutes after an app restart."""
+        holds its vty until the idle timeout."""
         try:
             if self.mode:
                 self._leave_config()

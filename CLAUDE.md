@@ -250,13 +250,18 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
   handlers (hub.close_all()).
 - Sessions end with `logout` (RouterSession._log_out), and the units use
   `KillMode=mixed` so systemd doesn't kill ssh before the app has said it.
-  After a failed connect, pages wait RETRY_AFTER (15 s); buttons call
-  `retry_now()`.
+  After a failed connect, pages wait RETRY_AFTER (15 s, doubling to 5 min
+  while there is no answer); buttons call `retry_now()`. On stop, sessions
+  are `closed`: no request can log in again. So don't log out by hand before
+  a restart.
 - The 2911 takes SSH on vty 0-4 only. Port 22 silent + 23 answering: check
   `show tcp brief` and the `Uses` column of `show line vty 0 4` before
   blaming full lines. Probing port 22 uses a line for 2 minutes each.
-  When connects to 22 time out after an app restart, 15.0(1)M4's SSH
-  listener is wedged by a dead session. From another way in: `clear line`
+  When connects to 22 time out but ping works, look for a firewall first:
+  UniFi's intrusion prevention blocks a host that logs in over SSH often
+  (system log: "Threat Detected and Blocked"), a few minutes at a time, and
+  more tries keep it going. Only then suspect 15.0(1)M4's SSH listener,
+  wedged by a dead session. From another way in: `clear line`
   the stale one, `clear tcp tcb` its connection, then `transport input none`
   and `transport input ssh` on vty 0-4 restarts the listener, no reboot.
 - NEVER install a SIGHUP handler unconditionally: nohup sets SIGHUP to
@@ -347,6 +352,16 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - Patterns look like IOS but match the WHOLE number. Dial peers made on a router: tags 1600-1699.
 - Routers reach it by `59..$`-style peers; 15.0 has no trusted list, 15.1(2)T and later get us added.
 - An endpoint's `callerid` replaces the caller's number on calls coming in: only set it on phones.
+
+## Log server — router/syslog.py, static/logs.js, Logs tab
+- UDP 514 (`syslog.port`), needs CAP_NET_BIND_SERVICE (install.sh always gives it now).
+  Listener thread -> queue -> one write every 0.5 s. Level comes from the Cisco code if there
+  is one, else from the packet. Received time is what's stored: old gear has wrong clocks.
+- Device names are looked up by sender address (`_dev_host`) when reading, so `plan()` sets
+  `logging source-interface` to the interface with that address.
+- `apply()` counts on IOS sending SYS-5-CONFIG_I when config mode ends: that's the proof it works.
+- HiPer ARC: `list syslogs`, `add syslog IP loglevel common`, `delete syslog IP`. Says
+  `At 01:06:44, Facility "IP", Level "COMMON":: text`.
 
 ## RADIUS and AAA — router/radius.py, router/aaa.py
 - Own server in plain Python (PAP, CHAP, Message-Authenticator, accounting);

@@ -117,10 +117,9 @@ if command -v ss >/dev/null && ss -ltnH "sport = :$port" | grep -q .; then
     warn "something already listens on port $port — a ./run.sh left running? stop it (Ctrl-C) or the service can't start"
 fi
 
-# packet capture needs raw sockets; ports below 1024 (e.g. 443) the right to
-# bind them. Nothing more.
-extra=$'\nAmbientCapabilities=CAP_NET_RAW'
-[ "$port" -lt 1024 ] && extra+=" CAP_NET_BIND_SERVICE"
+# packet capture needs raw sockets; the log server (port 514) and a web port
+# below 1024 the right to bind those. Nothing more.
+extra=$'\nAmbientCapabilities=CAP_NET_RAW CAP_NET_BIND_SERVICE'
 # keep the service out of /home unless that's where it lives
 case "$here" in /home/*|/root/*) ;; *) extra+=$'\nProtectHome=yes' ;; esac
 
