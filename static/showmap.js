@@ -6,8 +6,12 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(
 const svg = $("#sm");
 let MAPS = [], MAP = null, LIVE = null;
 let EDIT = false, DIRTY = false, TOOL = "select", VIEW = null;
-let SEL = new Set();                    // "t:<id>" table, "p:<id>" pod name, "w:<n>" wall, "x:<n>" text
+let SEL = new Set();                    // "t:<id>" table, "p:<id>" pod name, "w:<n>" wall, "x:<n>" text,
+                                        // "n:<id>" NID, block or rack, "c:<id>" cable
+let WIRES = new URLSearchParams(location.search).has("wiring") || localStorage.getItem("retro_wiring") === "1";
+let WIRED = null;                       // Wiring.trace() of the map
 let PAST = [], NEXT = [];               // for undo and redo: maps as JSON
+let BASE = null;                        // the map as the server had it when the editing began, as JSON
 
 const ICONS = {
   phone: '<path fill-rule="evenodd" d="M2 10C1 3.5 23 3.5 22 10v1.5h-5V9H7v2.5H2zM8 11h8l4 9H4zm4 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/>',
@@ -20,7 +24,7 @@ async function api(path, body) {
     headers: file ? {} : { "Content-Type": "application/json" } });
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && d.login) { location.href = "/login.html?next=/map"; throw new Error("sign in first"); }
-  if (!r.ok) throw new Error(d.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(d.error || r.statusText), { status: r.status });
   return d;
 }
 let toastTimer = 0;
@@ -55,8 +59,13 @@ function tableState(t) {
     : { offhook: "OFF HOOK", ringing: "RINGING", failed: "FAILED", unregistered: "offline" }[x.state] || "";
   return { n, cls: cls.join(" "), st, x };
 }
+// with the wiring on, a table says which line of which block it gets
+function wiredState(t) {
+  const w = WIRED.tables[t.id], n = numberOf(t);
+  return { n, cls: w?.port ? "wired" : "none", st: w?.port ? `${nodeOf(w.block).name}-${w.line}` : "" };
+}
 function tableSvg(t) {
-  const s = tableState(t), tall = t.h > t.w, cx = t.x + t.w / 2, cy = t.y + t.h / 2;
+  const s = WIRES ? wiredState(t) : tableState(t), tall = t.h > t.w, cx = t.x + t.w / 2, cy = t.y + t.h / 2;
   const short = Math.min(t.w, t.h), long = Math.max(t.w, t.h);
   const icon = s.x?.line?.device && ICONS[s.x.line.device];
   // the number as big as the table allows: a mono digit is 0.6 em wide
@@ -74,6 +83,37 @@ function tableSvg(t) {
         + text("st", cx, t.y + t.h - short * .2, small, words)) +
     (icon ? `<svg class="ico" viewBox="0 0 24 24" ${tall
       ? `x="${cx - 6}" y="${t.y + long - 17}"` : `x="${t.x + t.w - 16}" y="${t.y + 3}"`} width="12" height="12">${icon}</svg>` : "") + "</g>";
+}
+const nodeOf = (id) => MAP.nodes.find((n) => n.id === id);
+const nodeMap = () => new Map(MAP.nodes.map((n) => [n.id, n]));
+const line = (cls, pts, more = "") => `<polyline class="${cls}" points="${pts.map((p) => p.join(",")).join(" ")}" ${more}/>`;
+const JACK = { red: "R", blue: "B" };
+function drawWires() {
+  const box = $("#sm-wires");
+  if (!WIRES) return put(box, "");
+  const nodes = nodeMap(), sel = (k) => (SEL.has(k) ? " sel" : "");
+  const layer = (c) => (SEL.has("c:" + c.id) ? 2 : c.kind === "rj21" ? 0 : 1);       // the picked one on top
+  const cables = [...MAP.cables].sort((a, b) => layer(a) - layer(b)).map((c) => {
+    const pts = Wiring.path(c, nodes);
+    return line("cable " + c.kind + sel("c:" + c.id), pts) + line("grab", pts, `data-k="c:${esc(c.id)}"`);
+  });
+  const cords = [], byId = new Map(MAP.tables.map((t) => [t.id, t]));
+  const boxes = MAP.nodes.map((n) => {
+    if (n.kind === "nid") n.jacks.forEach((j) => {
+      const t = byId.get(j.table);
+      if (!t) return;                     // to the nearest spot on the table, a bit inside
+      const near = (v, lo, size) => Math.min(lo + size - 7, Math.max(lo + 7, v));
+      cords.push(line("cord " + j.on, [[n.x, n.y], [near(n.x, t.x, t.w), near(n.y, t.y, t.h)]]),
+        `<circle class="cordend ${j.on}" cx="${near(n.x, t.x, t.w)}" cy="${near(n.y, t.y, t.h)}" r="2"/>`);
+    });
+    const [w, h, size] = { nid: [18, 14, 7], block: [30, 32, 10], rack: [44, 24, 11] }[n.kind];
+    return `<g class="node ${n.kind}${sel("n:" + n.id)}" data-k="n:${esc(n.id)}"><rect x="${n.x - w / 2}" y="${n.y - h / 2}" width="${w}" height="${h}" rx="2"/>
+      <text x="${n.x}" y="${n.y}" font-size="${size}">${n.kind === "nid" ? "NID" : esc(n.name)}</text>${
+      n.kind === "nid" ? `<text class="tag" x="${n.x}" y="${n.y + 12}" font-size="6">${esc(n.name)}</text>` : ""}</g>`;
+  });
+  const c = EDIT && picked("c").length === 1 && MAP.cables.find((x) => x.id === picked("c")[0]);
+  const grips = c ? c.via.map((p, i) => `<circle class="grip" data-k="h:${esc(c.id)}:${i}" cx="${p[0]}" cy="${p[1]}" r="5"/>`) : [];
+  put(box, cables.join("") + cords.join("") + boxes.join("") + grips.join(""));
 }
 let DRAWN = {}, TWICE = new Set();
 const put = (parent, html) => { parent.innerHTML = html; };
@@ -99,8 +139,10 @@ function drawTables() {                  // only what changed, so the pulse of a
 function draw() {
   $("#sm-empty").hidden = !!MAP;
   document.body.classList.toggle("editing", EDIT);
+  document.body.classList.toggle("wires", WIRES);
+  WIRED = MAP && Wiring.trace(MAP, (t) => numberOf(t) || t.label || "?");
   if (!MAP) {
-    ["#sm-walls", "#sm-tables", "#sm-names", "#sm-over"].forEach((s) => put($(s), ""));
+    ["#sm-walls", "#sm-tables", "#sm-wires", "#sm-names", "#sm-over"].forEach((s) => put($(s), ""));
     DRAWN = {};
     $("#sm-empty").textContent = "No show map yet. Press Edit, then Import DXF or start drawing.";
     return;
@@ -109,6 +151,7 @@ function draw() {
   put($("#sm-walls"), MAP.walls.map((w, i) =>
     `<polyline class="wall${sel("w:" + i)}" data-k="w:${i}" points="${w.map((p) => p.join(",")).join(" ")}"/>`).join(""));
   drawTables();
+  drawWires();
   put($("#sm-names"), MAP.pods.map((p) =>
     `<text class="pod${sel("p:" + p.id)}" data-k="p:${esc(p.id)}" x="${p.x}" y="${p.y}" font-size="24">${esc(p.name || "?")}${
       EDIT ? `<tspan class="pre" x="${p.x}" dy="22" font-size="13">${esc(p.prefix ? p.prefix + "xx" : "no digits")}</tspan>` : ""}</text>`).join("") +
@@ -116,16 +159,26 @@ function draw() {
       `<text class="note${sel("x:" + i)}" data-k="x:${i}" x="${t.x}" y="${t.y}" font-size="${t.size}">${esc(t.text)}</text>`).join(""));
   status();
 }
+// is the number on the router port the drawing gives it? true, false, or null: not known
+function onPlan(t) {
+  const w = WIRED.tables[t.id], x = LIVE?.numbers[numberOf(t)];
+  return !w?.port || !LIVE ? null : !!x && x.router === w.router && (!x.where || x.where === w.port);
+}
 function status() {
   const all = MAP ? MAP.tables.map(tableState) : [], n = (f) => all.filter(f).length;
   const is = (s) => (x) => x.x?.state === s;
   const tables = n(is("connected")), many = (k, one, more = one + "s") => `${k} ${k === 1 ? one : more}`;
-  $("#sm-counts").textContent = !MAP || !LIVE ? "" : [
+  if (WIRES && MAP) {
+    const kinds = (k) => MAP.nodes.filter((x) => x.kind === k).length, cat5 = MAP.cables.filter((c) => c.kind !== "rj21").length;
+    const right = MAP.tables.filter((t) => onPlan(t) === true).length, all = Object.values(WIRED.tables).filter((x) => x.port).length;
+    $("#sm-counts").textContent = MAP.nodes.length ? [many(kinds("block"), "block"), many(kinds("nid"), "NID"), many(cat5, "red or blue cable", "red and blue cables"),
+      all && LIVE && `${right} of ${all} lines set up on the routers as drawn`].filter(Boolean).join(" · ") : "No wiring drawn yet: Edit has the tools";
+  } else $("#sm-counts").textContent = !MAP || !LIVE ? "" : [
     many(tables, "table") + " in a call", n(is("ringing")) && `${n(is("ringing"))} ringing`,
     n(is("offhook")) && `${n(is("offhook"))} off hook`, n(is("failed")) && many(n(is("failed")), "failed call"),
     many(n((x) => x.x?.line?.device), "phone") + " found",
     n((x) => x.cls === "none") && many(n((x) => x.cls === "none"), "table") + " without a line"].filter(Boolean).join(" · ");
-  $("#sm-bad").textContent = LIVE?.lost || (LIVE?.routers || []).filter((r) => r.error).map((r) => `${r.name} isn't answering`).join(" · ");
+  $("#sm-bad").textContent = WIRES && WIRED?.problems.length ? `${many(WIRED.problems.length, "problem")}: ${WIRED.problems[0]}` : LIVE?.lost || (LIVE?.routers || []).filter((r) => r.error).map((r) => `${r.name} isn't answering`).join(" · ");
   const bar = $("#sm-status").offsetHeight;
   if (bar !== BAR) { BAR = bar; if (FITTED && !DRAG) fit(); }
 }
@@ -137,6 +190,7 @@ function bounds() {
   MAP?.walls.forEach((w) => w.forEach(([x, y]) => { xs.push(x); ys.push(y); }));
   MAP?.texts.forEach((t) => { xs.push(t.x); ys.push(t.y); });
   MAP?.pods.forEach((p) => { xs.push(p.x); ys.push(p.y); });
+  if (WIRES) MAP?.nodes.forEach((n) => { xs.push(n.x); ys.push(n.y); });
   if (!xs.length) return { x: 0, y: 0, w: 1200, h: 720 };
   const x = Math.min(...xs), y = Math.min(...ys);
   return { x, y, w: Math.max(...xs) - x || 100, h: Math.max(...ys) - y || 100 };
@@ -191,26 +245,102 @@ async function liveTick() {
   try { await live(); } finally { liveBusy = false; }
 }
 
-// a click on a table tells all about its line
+// a click on a table tells all about its line; with the wiring on, NIDs, blocks and cables too
 let INFO = null;
-function showInfo(id, e) {
-  const t = MAP?.tables.find((x) => x.id === id), box = $("#sm-info");
-  INFO = t ? id : null;
-  box.hidden = !t;
-  if (!t) return;
+const row = (a, b) => (b ? `<tr><td>${a}</td><td>${esc(b)}</td></tr>` : "");
+const lineName = (w) => (w?.port ? `${nodeOf(w.block).name} line ${w.line} (${w.router} ${w.port})` : "");
+function tableCard(id) {
+  const t = MAP.tables.find((x) => x.id === id);
+  if (!t) return "";
   const { n, x, st } = tableState(t), when = (s) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const l = x?.line, row = (a, b) => (b ? `<tr><td>${a}</td><td>${esc(b)}</td></tr>` : "");
+  const l = x?.line, w = WIRED.tables[id];
   const words = { idle: "on hook", offhook: "off the hook", ringing: "ringing", connected: `in a call ${st}`, failed: "the call failed",
     registered: "idle", unregistered: "offline", wait: "asking the router…" };
-  box.innerHTML = `<h3>${esc([podOf(t)?.name, t.label && "table " + t.label].filter(Boolean).join(" "))}</h3><table>
+  return `<h3>${esc([podOf(t)?.name, t.label && "table " + t.label].filter(Boolean).join(" "))}</h3><table>
     ${row("Number", n || "none")}${row("Now", x ? words[x.state] || x.state : n ? "no router has this number" : "")}
     ${row("Phone", l?.device ? `${l.device}, ${l.how === "registered" ? "registered" : (l.how === "heard" ? "found " : "last used ") + when(l.at)}`
       : l ? "nothing found " + when(l.tested) : x?.kind === "analog" ? "not checked yet" : "")}
-    ${row("Line", x ? `${x.router} ${x.where || ""}` : "")}${row("Router says", x?.label)}${row("Table", `${feet(Math.max(t.w, t.h))} × ${feet(Math.min(t.w, t.h))}`)}</table>`;
+    ${row("Line", x ? `${x.router} ${x.where || ""}` : "")}${row("Router says", x?.label)}
+    ${WIRES && w ? row("Drawn", lineName(w)) + row("NID", `${nodeOf(w.nid).name}, ${w.on} trunk, jumpers on ${w.pos}`) : ""}
+    ${WIRES && onPlan(t) === false ? row("To do", x ? "the router has it on another port" : "set it up on the router") : ""}
+    ${row("Table", `${feet(Math.max(t.w, t.h))} × ${feet(Math.min(t.w, t.h))}`)}</table>`;
+}
+function nodeCard(id) {
+  const n = nodeOf(id), num = (tid) => { const t = MAP.tables.find((x) => x.id === tid); return t ? numberOf(t) || t.label : "?"; };
+  if (!n) return "";
+  if (n.kind === "nid") {
+    const tr = WIRED.trunks[id], feed = (k) => (tr[k] ? `${tr[k].block.name} lines ${tr[k].first}-${tr[k].first + 3}` : "");
+    return `<h3>NID ${esc(n.name)}</h3><table>${n.bond ? row("Cable", feed("red") || "none") + row("Bond", "all 8 jumpers on BOND TRUNKS")
+      : row("Red, trunk 1", feed("red")) + row("Blue, trunk 2", feed("blue"))}${["red", "blue"].map((k) => row(`${k} on to`, plugs(id, k).to.map((c) => nodeOf(c.b).name).join(", "))).join("")}${row("Note", n.note)}</table><table><tr><td>Phone</td><td>Jack</td><td>Jumpers</td><td>Line</td></tr>${n.jacks.map((j) =>
+      `<tr><td><b>${esc(num(j.table))}</b></td><td>${n.bond ? "any" : j.on}</td><td>${j.pos}</td><td>${esc(lineName(WIRED.tables[j.table]))}</td></tr>`).join("")}</table>`;
+  }
+  const out = MAP.cables.filter((c) => c.a === id && c.kind !== "rj21").sort((a, b) => a.first - b.first);
+  let at = 1;
+  return `<h3>${esc(n.name || n.kind)}</h3><table>${n.feeds.map((f) => { const from = at; at += f.count;
+    return row(`Lines ${from}-${at - 1}`, `${f.router} ${f.port} to ${Wiring.portAt(f.port, f.count - 1)}`); }).join("")}
+    ${out.map((c) => row(c.first ? `${c.first}-${c.first + 3} ${c.kind}` : c.kind, `to NID ${nodeOf(c.b)?.name}`)).join("")}</table>`;
+}
+const spanOf = (f) => `${f.block.name} ${f.first}-${f.first + 3}`;
+function lengthOf(c) {
+  const nodes = nodeMap(), drawn = feet(Wiring.length(Wiring.path(c, nodes))) + " drawn", size = Wiring.size(c, nodes, MAP.stock);
+  return c.kind === "rj21" || !MAP.stock?.length ? drawn : `${size ? `${size}' cable` : "no cable is long enough"}, ${drawn}`;
+}
+// where a NID's cables come from and go to
+const plugs = (id, k) => ({ from: MAP.cables.find((c) => c.b === id && c.kind === k), to: MAP.cables.filter((c) => c.a === id && c.kind === k) });
+function cableCard(id) {
+  const c = MAP.cables.find((x) => x.id === id);
+  if (!c) return "";
+  return `<h3>${c.kind === "rj21" ? "RJ21 cable" : c.kind + " cable"}</h3><table>${row("From", nodeOf(c.a)?.name)}${row("To", nodeOf(c.b)?.name)}
+    ${row("Lines", WIRED.runs[id] ? spanOf(WIRED.runs[id]) : "")}${row("Length", lengthOf(c))}</table>`;
+}
+function showInfo(key, e) {
+  const box = $("#sm-info"), html = MAP && key ? ({ t: tableCard, n: nodeCard, c: cableCard }[key[0]]?.(key.slice(2)) || "") : "";
+  INFO = html ? key : null;
+  box.hidden = !html;
+  if (!html) return;
+  box.innerHTML = html;
   if (e) {
     box.style.left = Math.min(e.clientX + 14, innerWidth - box.offsetWidth - 10) + "px";
     box.style.top = Math.min(e.clientY + 14, innerHeight - box.offsetHeight - 10) + "px";
   }
+}
+
+// ---------- the chart: how to label, jumper and connect everything, to print ----------
+const circuit = (w, number) => (w?.block ? `${nodeOf(w.block).name}P${w.line}J${w.pos}-${number}` : "?");
+function chart() {
+  const nodes = nodeMap(), byId = new Map(MAP.tables.map((t) => [t.id, t])), num = (id) => numberOf(byId.get(id)) || byId.get(id).label;
+  const order = new Map();                // NIDs as they hang on the blocks
+  Object.entries(WIRED.trunks).forEach(([id, tr]) => { const f = tr.red || tr.blue, b = f ? MAP.nodes.indexOf(f.block) : 999; order.set(id, b * 1000 + (f?.first || 0) * 10 + (WIRED.runs[plugs(id, "red").from?.id || plugs(id, "blue").from?.id]?.leg || 0)); });
+  const nids = MAP.nodes.filter((n) => n.kind === "nid").sort((a, b) => order.get(a.id) - order.get(b.id));
+  const cat5 = MAP.cables.filter((c) => WIRED.runs[c.id]).sort((a, b) => { const [p, q] = [WIRED.runs[a.id], WIRED.runs[b.id]];
+    return MAP.nodes.indexOf(p.block) - MAP.nodes.indexOf(q.block) || p.first - q.first || p.leg - q.leg; });
+  const count = {};
+  cat5.forEach((c) => { const k = `${c.kind} ${Wiring.size(c, nodes, MAP.stock) || "?"}'`; count[k] = (count[k] || 0) + 1; });
+  const jacks = (n, k) => { const js = n.jacks.filter((j) => j.on === k); return [0, 1].map((i) => js[i]
+    ? `<td class="${k}">${esc(js[i].pos)}</td><td class="${k}"><b>${esc(num(js[i].table))}</b></td><td class="${k} id">${esc(circuit(WIRED.tables[js[i].table], num(js[i].table)))}</td>` : `<td class="${k}"></td>`.repeat(3)).join(""); };
+  const way = (n, k) => { const { from, to } = plugs(n.id, k), r = from && WIRED.runs[from.id];
+    return from ? `<span class="${k}">${k}</span> ${esc(r ? spanOf(r) : "?")}${nodeOf(from.a).kind === "nid" ? " from " + esc(nodeOf(from.a).name) : ""}${to.length ? `, out to ${esc(to.map((c) => nodeOf(c.b).name).join(", "))}` : ""}` : ""; };
+  const blocks = MAP.nodes.filter((n) => n.kind === "block").map((b) => {
+    const total = b.feeds.reduce((s, f) => s + f.count, 0), at = {};
+    Object.entries(WIRED.tables).forEach(([t, w]) => { if (w.block === b.id) at[w.line] = [num(t), nodeOf(w.nid).name]; });
+    return `<table class="blk"><caption>Block ${esc(b.name)}</caption><tr><th>Line</th><th>Router port</th><th>Number</th><th>NID</th></tr>${Array.from({ length: total }, (_, i) => {
+      const p = Wiring.feedOf(b, i + 1);
+      return `<tr class="${i % 4 === 3 ? "end" : ""}"><td>${i + 1}</td><td>${esc(`${p.router} ${p.port}`)}</td><td><b>${esc(at[i + 1]?.[0] || "")}</b></td><td>${esc(at[i + 1]?.[1] || "")}</td></tr>`; }).join("")}</table>`;
+  }).join("");
+  put($("#sm-chart"), `<div class="bar"><button data-act="print" class="accent">Print</button> <button data-act="closechart">Back to the map</button></div>
+    <h1>${esc(MAP.name)}: wiring</h1>
+    ${WIRED.problems.length ? `<p class="stop"><b>Not buildable yet:</b> ${WIRED.problems.map(esc).join("; ")}</p>` : ""}
+    <p><b>To bring:</b> ${[`${nids.length} NIDs`, ...Object.keys(count).sort().map((k) => `${count[k]} × ${k}`)].map(esc).join(", ")}</p>
+    <h2>NIDs</h2><p>Red is trunk 1, blue is trunk 2. For each phone jack put two jumpers over the number under <i>J</i>, one for ring and one for tip.
+    ${nids.some((n) => n.bond) ? "Only NIDs that say so get the BOND TRUNKS jumpers." : "No jumpers on BOND TRUNKS, on any NID."} The label is block, P line, J jumper, number.</p>
+    <table class="nids"><tr><th rowspan="2">NID</th><th colspan="6" class="red">Red jacks</th><th colspan="6" class="blue">Blue jacks</th><th rowspan="2">Cables</th>${nids.some((n) => n.note) ? '<th rowspan="2">Note</th>' : ""}</tr>
+    <tr>${"<th>J</th><th>Phone</th><th>Label</th>".repeat(4)}</tr>${nids.map((n) => `<tr><td><b>${esc(n.name)}</b>${n.bond ? " BOND" : ""}</td>${jacks(n, "red")}${jacks(n, "blue")}
+      <td class="way">${["red", "blue"].map((k) => way(n, k)).filter(Boolean).join("<br>")}</td>${nids.some((x) => x.note) ? `<td class="way note">${esc(n.note || "")}</td>` : ""}</tr>`).join("")}</table>
+    <h2>Red and blue cables</h2><p>The drawn way plus ${Wiring.SPARE} feet has to fit the cable. Label both ends.</p>
+    <table class="cbl"><tr><th>Label</th><th>Cable</th><th>From</th><th>To</th><th>Drawn</th></tr>${cat5.map((c) => `<tr><td><b>${esc(spanOf(WIRED.runs[c.id]))}${WIRED.runs[c.id].leg > 1 ? " part " + WIRED.runs[c.id].leg : ""}</b></td>
+      <td class="${c.kind}">${c.kind} ${Wiring.size(c, nodes, MAP.stock) || "?"}'</td><td>${esc(nodeOf(c.a).name)}</td><td>${esc(nodeOf(c.b).name)}</td><td>${feet(Wiring.length(Wiring.path(c, nodes)))}</td></tr>`).join("")}</table>
+    <h2>Blocks</h2><div class="blks">${blocks}</div>`);
+  $("#sm-chart").hidden = false;
 }
 
 // ---------- editing: what is picked, undo ----------
@@ -249,12 +379,16 @@ function pick(keys, add) {
   draw();
   props();
 }
-const wholePod = (id) => ["p:" + id, ...MAP.tables.filter((t) => t.pod === id).map((t) => "t:" + t.id)];
+function wholePod(id) {
+  const ids = new Set(MAP.tables.filter((t) => t.pod === id).map((t) => t.id));
+  return ["p:" + id, ...[...ids].map((t) => "t:" + t), ...(WIRES ? MAP.nodes.filter((n) => n.jacks.some((j) => ids.has(j.table))).map((n) => "n:" + n.id) : [])];
+}
 function movePicked(from, dx, dy) {      // from: the map before the move
   const r = (v) => Math.round(v * 100) / 100;
   MAP.tables.forEach((t, i) => { if (SEL.has("t:" + t.id)) { t.x = r(from.tables[i].x + dx); t.y = r(from.tables[i].y + dy); } });
   MAP.pods.forEach((p, i) => { if (SEL.has("p:" + p.id)) { p.x = r(from.pods[i].x + dx); p.y = r(from.pods[i].y + dy); } });
   MAP.texts.forEach((t, i) => { if (SEL.has("x:" + i)) { t.x = r(from.texts[i].x + dx); t.y = r(from.texts[i].y + dy); } });
+  MAP.nodes.forEach((n, i) => { if (SEL.has("n:" + n.id)) { n.x = r(from.nodes[i].x + dx); n.y = r(from.nodes[i].y + dy); } });
   MAP.walls.forEach((w, i) => { if (SEL.has("w:" + i)) MAP.walls[i] = from.walls[i].map(([x, y]) => [r(x + dx), r(y + dy)]); });
 }
 function boxOf(tables) {
@@ -311,11 +445,38 @@ function props() {
   }
   if (walls.length) h += `<h3>${walls.length === 1 ? "Wall" : walls.length + " walls"}</h3><p class="hint">${feet(walls.reduce((a, i) =>
     a + MAP.walls[i].slice(1).reduce((s, p, n) => s + Math.hypot(p[0] - MAP.walls[i][n][0], p[1] - MAP.walls[i][n][1]), 0), 0))} long</p>`;
+  const nodes = picked("n"), cables = picked("c");
+  if (nodes.length === 1 && !tables.length) h += nodeProps(nodeOf(nodes[0]));
+  if (cables.length === 1 && !nodes.length) h += cableProps(MAP.cables.find((c) => c.id === cables[0]));
+  if (WIRES && !h && WIRED.problems.length) h = `<h3>The wiring can't be built like this</h3>${WIRED.problems.map((x) => `<p class="hint bad">${esc(x)}</p>`).join("")}`;
   if (!h) h = `<h3>Map</h3><label>Name <input data-f="mapname" value="${esc(MAP.name)}"></label>
     <p class="hint">${MAP.tables.length} tables, ${MAP.pods.length} pods.</p>
+    ${WIRES ? `<label>Cables (ft) <input data-f="stock" value="${esc(MAP.stock.join(" "))}" placeholder="any length"></label><p class="hint">The lengths of red and blue cable you have, for example 25 50.</p>` : ""}
     <p class="hint">Click something to change it. Double-click a table for its whole pod. Wheel zooms, middle button or Space moves the view.</p>`;
   if (TWICE.size) h += `<p class="bad">More than one table has: ${esc([...TWICE].join(", "))}</p>`;
   box.innerHTML = h;
+}
+function nodeProps(n) {
+  const name = `<label>Name <input data-f="nodename" value="${esc(n.name)}"></label>`;
+  if (n.kind === "rack") return `<h3>Rack</h3>${name}`;
+  if (n.kind === "block") return `<h3>Block</h3>${name}
+    <label class="tall">Its lines, one router per row: name, first port, how many <textarea data-f="feeds" rows="3">${
+      esc(n.feeds.map((f) => `${f.router} ${f.port} ${f.count}`).join("\n"))}</textarea></label><p class="hint">For example VOICE-1 2/0 16</p>`;
+  const tables = [...MAP.tables].sort((a, b) => numberOf(a).localeCompare(numberOf(b)));
+  return `<h3>NID</h3>${name}<label><span><input type="checkbox" data-f="bond" ${n.bond ? "checked" : ""}> BOND TRUNKS: one cable, four phones</span></label>
+    ${[0, 1, 2, 3].map((i) => { const j = n.jacks[i]; return `<label><select data-f="jackline" data-i="${i}" ${j ? "" : "disabled"}>${
+      ["red", "blue"].flatMap((k) => [1, 2, 3, 4].map((p) => `<option value="${k} ${p}" ${j?.on === k && j.pos === p ? "selected" : ""}>${k} ${p}</option>`)).join("")}</select>
+      <select data-f="jacktable" data-i="${i}"><option value="">no phone</option>${tables.map((t) => `<option value="${esc(t.id)}" ${j?.table === t.id ? "selected" : ""}>${
+        esc(numberOf(t) || t.label || "?")}</option>`).join("")}</select></label>`; }).join("")}
+    <p class="hint">Red is trunk 1, blue trunk 2; the number is where the jumpers go.</p>
+    <label>Note <input data-f="note" value="${esc(n.note)}"></label>`;
+}
+function cableProps(c) {
+  const from = nodeOf(c.a), count = from.feeds.reduce((s, f) => s + f.count, 0);
+  return `<h3>Cable</h3><label>Kind <select data-f="kind">${[["rj21", "RJ21"], ["red", "red"], ["blue", "blue"]].map(([k, w]) => `<option value="${k}" ${k === c.kind ? "selected" : ""}>${w}</option>`).join("")}</select></label>
+    ${from.kind === "block" && c.kind !== "rj21" ? `<label>Lines <select data-f="first"><option value="">choose</option>${
+      Array.from({ length: Math.ceil(count / 4) }, (_, i) => i * 4 + 1).map((f) => `<option value="${f}" ${f === c.first ? "selected" : ""}>${f}-${f + 3}</option>`).join("")}</select></label>` : ""}
+    <p class="hint">${esc(from.name)} to ${esc(nodeOf(c.b).name)}, ${lengthOf(c)}. Double-click it for a new corner, double-click a corner to take it away.</p>`;
 }
 async function lookUp(pod) {             // the first digits for a pod's name
   const name = pod.name;
@@ -328,6 +489,13 @@ $("#sm-props").addEventListener("change", (e) => {
   const pod = MAP.pods.find((p) => p.id === picked("p")[0]), text = MAP.texts[picked("x")[0]];
   if (["prefix", "number"].includes(f) && !/^[\d*#]*$/.test(v)) { toast("only digits, * and #", true); return props(); }
   if (["long", "short", "size"].includes(f) && !(Number(v) >= (f === "size" ? 1 : 6))) { toast("too small", true); return props(); }
+  const node = nodeOf(picked("n")[0]), cable = MAP.cables.find((c) => c.id === picked("c")[0]), i = Number(e.target.dataset.i);
+  let feeds;
+  if (f === "feeds") {
+    const rows = v.split("\n").map((x) => x.trim()).filter(Boolean).map((x) => /^(.+?)\s+(\d+(?:\/\d+)+)\s+(\d+)$/.exec(x));
+    if (rows.some((x) => !x || !(x[3] >= 1 && x[3] <= 96))) { toast("each row: router, first port, how many. For example VOICE-1 2/0 16", true); return; }
+    feeds = rows.map((x) => ({ router: x[1], port: x[2], count: Number(x[3]) }));
+  }
   if (f === "pod" && v === "?") return;
   if (f === "pod" && v === "+") {
     const name = prompt("Name of the pod")?.trim();
@@ -343,6 +511,22 @@ $("#sm-props").addEventListener("change", (e) => {
     else if (f === "number") t.number = v || null;
     else if (f === "pod") tables.forEach((x) => (x.pod = v || null));
     else if (f === "long" || f === "short") t[(f === "long") === (t.w >= t.h) ? "w" : "h"] = Number(v);
+    else if (f === "stock") MAP.stock = [...new Set((v.match(/\d+/g) || []).map(Number).filter((x) => x > 0 && x <= 1000))].sort((a, b) => a - b);
+    else if (f === "note") node.note = v.slice(0, 200);
+    else if (f === "nodename") node.name = v.slice(0, 40);
+    else if (f === "feeds") node.feeds = feeds;
+    else if (f === "bond") node.bond = e.target.checked;
+    else if (f === "jackline") { const [on, pos] = v.split(" "); Object.assign(node.jacks[i], { on, pos: Number(pos) }); }
+    else if (f === "jacktable") {
+      if (!v) node.jacks.splice(i, 1);
+      else if (node.jacks[i]) node.jacks[i].table = v;
+      else {                              // the next free place: two on each trunk
+        const n = node.jacks.length, used = (on, pos) => node.jacks.some((j) => j.on === on && j.pos === pos);
+        const on = n < 2 ? "red" : "blue", pos = [1, 2, 3, 4].find((p) => !used(on, p) && !(node.bond && (used("red", p) || used("blue", p)))) || 1;
+        node.jacks.push({ table: v, on, pos });
+      }
+    } else if (f === "kind") { cable.kind = v; if (v === "rj21") cable.first = null; }
+    else if (f === "first") cable.first = Number(v) || null;
     else if (f === "text") text.text = v || text.text;
     else if (f === "size") text.size = Number(v);
     else if (f === "mapname") MAP.name = v || MAP.name;
@@ -352,9 +536,12 @@ $("#sm-props").addEventListener("change", (e) => {
 
 // ---------- editing: buttons and keys ----------
 const TABLE = { t8: 96, t6: 72 };
+const CABLES = { rj21: "rj21", red: "red", blue: "blue" }, NODES = { nid: "NID", block: "block", rack: "rack" };
+let RUN = null;                          // the cable being drawn: {a, via}
 let TURNED = false, WALL = null;         // the table about to be placed stands up; the wall being drawn
 function setTool(t) {
   endWall();
+  RUN = null;
   TOOL = t;
   $$("#sm-tools [data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === t));
   svg.style.cursor = t === "select" ? "" : "crosshair";
@@ -367,7 +554,8 @@ function endWall() {
 }
 const mayDrop = () => !DIRTY || confirm("Your changes to this map aren't saved. Drop them?");
 function use(map, dirty = false) {
-  MAP = map;
+  MAP = map && { ...map, nodes: map.nodes || [], cables: map.cables || [], stock: map.stock || [] };
+  BASE = snapshot();
   LIVE = null;
   PAST = []; NEXT = []; SEL.clear(); INFO = null; DRAWN = {};
   $("#sm-info").hidden = true;
@@ -391,16 +579,30 @@ async function save(as) {
     name = prompt("Save as", MAP.name + " copy")?.trim();
     if (!name) return;
   }
-  const { id, rev, ...m } = MAP, sent = snapshot();
-  const d = await api("/api/showmap/save", { map: { ...m, name }, id: as ? null : id, rev });
+  let d, sent, merged = false;
+  for (let tries = 1; !d; tries++) {
+    const { id, rev, ...m } = MAP;
+    sent = snapshot();
+    try { d = await api("/api/showmap/save", { map: { ...m, name }, id: as ? null : id, rev }); } catch (e) {
+      if (e.status !== 409 || tries > 3) throw e;
+      const theirs = (await api("/api/showmap?id=" + encodeURIComponent(id))).map;
+      if (!theirs) throw e;               // saved by somebody else meanwhile: keep their changes and mine
+      MAP = mapMerge(JSON.parse(BASE), MAP, theirs);
+      BASE = JSON.stringify(theirs);
+      PAST = []; NEXT = []; DRAG = null;
+      merged = true;
+    }
+  }
+  BASE = JSON.stringify(d.map);
   MAPS = d.maps;
-  if (snapshot() === sent) MAP = d.map; else Object.assign(MAP, { id: d.map.id, rev: d.map.rev });
-  setDirty(snapshot() !== JSON.stringify(d.map));
+  if (snapshot() === sent) MAP = d.map;
+  else Object.assign(MAP, { id: d.map.id, rev: d.map.rev });
+  setDirty(MAP !== d.map);
   picker();
   draw();
   props();
   history.replaceState(null, "", "?id=" + encodeURIComponent(MAP.id));
-  toast("map saved");
+  toast(merged ? "map saved, together with the changes somebody else made meanwhile" : "map saved");
   liveTick();
 }
 const ACTS = {
@@ -448,6 +650,10 @@ const ACTS = {
       MAP.tables.forEach((t) => { if (t.pod && !podOf(t)) t.pod = null; });
       MAP.texts = MAP.texts.filter((_, i) => !SEL.has("x:" + i));
       MAP.walls = MAP.walls.filter((_, i) => !SEL.has("w:" + i));
+      MAP.nodes = MAP.nodes.filter((n) => !SEL.has("n:" + n.id));
+      MAP.cables = MAP.cables.filter((c) => !SEL.has("c:" + c.id) && nodeOf(c.a) && nodeOf(c.b));
+      const left = new Set(MAP.tables.map((t) => t.id));
+      MAP.nodes.forEach((n) => (n.jacks = n.jacks.filter((j) => left.has(j.table))));
       SEL.clear();
     });
   },
@@ -481,6 +687,9 @@ const ACTS = {
     toast("map deleted");
   },
   import: () => $("#sm-file").click(),
+  chart,
+  print: () => window.print(),
+  closechart: () => ($("#sm-chart").hidden = true),
 };
 $("#sm-file").addEventListener("change", async (e) => {
   const file = e.target.files[0], fd = new FormData();
@@ -510,8 +719,10 @@ document.addEventListener("click", (e) => {
 let SPACE = false;
 addEventListener("keydown", (e) => {
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+  if (!$("#sm-chart").hidden) { if (e.key === "Escape") act("closechart"); return; }
   const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
   if (k === "f" && !ctrl) return fullScreen();
+  if (k === "w" && !ctrl && !EDIT) return setWires(!WIRES);
   if (!EDIT) return;
   const go = (f) => { e.preventDefault(); f(); };
   if (k === " ") return go(() => (SPACE = true));
@@ -519,7 +730,7 @@ addEventListener("keydown", (e) => {
     const a = { z: e.shiftKey ? "redo" : "undo", y: "redo", d: "copy", s: "save" }[k];
     if (a) return go(() => act(a));
     if (k === "a" && MAP) return go(() => pick([...MAP.tables.map((t) => "t:" + t.id), ...MAP.pods.map((p) => "p:" + p.id),
-      ...MAP.walls.map((_, i) => "w:" + i), ...MAP.texts.map((_, i) => "x:" + i)]));
+      ...MAP.walls.map((_, i) => "w:" + i), ...MAP.texts.map((_, i) => "x:" + i), ...MAP.nodes.map((n) => "n:" + n.id)]));
     return;
   }
   if (!MAP) return;
@@ -528,14 +739,14 @@ addEventListener("keydown", (e) => {
   if (k === "r") return act("turn");
   if (k === "delete" || k === "backspace") return go(() => act("del"));
   if (k === "enter" && WALL) return endWall();
-  if (k === "escape") { if (WALL) return endWall(); if (TOOL !== "select") return setTool("select"); return pick([]); }
+  if (k === "escape") { if (RUN) { RUN = null; return put($("#sm-over"), ""); } if (WALL) return endWall(); if (TOOL !== "select") return setTool("select"); return pick([]); }
   const way = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[k];
   if (way && SEL.size) go(() => { const from = JSON.parse(snapshot()), n = e.shiftKey ? 12 : 1; change(() => movePicked(from, way[0] * n, way[1] * n)); });
 });
 addEventListener("keyup", (e) => { if (e.key === " ") SPACE = false; });
 
 // ---------- mouse and finger ----------
-let DRAG = null, LAST = null;
+let DRAG = null, LAST = null, PRESS = null;
 function nextLabel(pod) {
   const used = new Set(MAP.tables.filter((t) => (t.pod || null) === (pod || null)).map((t) => t.label));
   let n = 1;
@@ -557,12 +768,20 @@ function corner(p, free) {               // the next corner of a wall: 6-inch st
   const near = MAP.walls.flat().find(([a, b]) => Math.hypot(a - x, b - y) < 9 * scale());
   return near ? [...near] : [Math.round(x / 6) * 6, Math.round(y / 6) * 6];
 }
+function turnAt(p, free) {               // a cable's next corner: straight on or square, unless Alt
+  const from = nodeOf(RUN.a), [a, b] = RUN.via.at(-1) || [from.x, from.y], [x, y] = p.map(Math.round);
+  return free ? [x, y] : Math.abs(x - a) > Math.abs(y - b) ? [x, b] : [a, y];
+}
 function hover(e) {
   LAST = e;
   if (!EDIT || !MAP || DRAG) return;
   if (TABLE[TOOL]) {
     const t = newTable(at(e));
     put($("#sm-over"), t.guides + `<rect class="ghost" x="${t.x}" y="${t.y}" width="${t.w}" height="${t.h}" rx="3"/>`);
+  } else if (CABLES[TOOL]) {
+    if (!RUN) return;
+    const from = nodeOf(RUN.a), p = turnAt(at(e), e.altKey), pts = [[from.x, from.y], ...RUN.via, p];
+    put($("#sm-over"), line("cable " + TOOL, pts) + `<text class="len" x="${p[0]}" y="${p[1] - 12 * scale()}" font-size="${14 * scale()}">${feet(Wiring.length(pts))}</text>`);
   } else if (TOOL === "wall") {
     const p = corner(at(e), e.altKey), last = WALL?.[WALL.length - 1];
     put($("#sm-over"), `<circle class="ghost" cx="${p[0]}" cy="${p[1]}" r="${4 * scale()}"/>` + (last
@@ -570,9 +789,15 @@ function hover(e) {
          <text class="len" x="${(last[0] + p[0]) / 2}" y="${(last[1] + p[1]) / 2 - 8 * scale()}" font-size="${14 * scale()}">${feet(Math.hypot(p[0] - last[0], p[1] - last[1]))}</text>` : ""));
   }
 }
+// the second press of a double-click? Pointer events don't count clicks themselves.
+function second(e, key) {
+  const was = PRESS, two = was && e.button === 0 && was.key === key && e.timeStamp - was.t < 500 && Math.hypot(e.clientX - was.x, e.clientY - was.y) < 7;
+  PRESS = two || e.button !== 0 ? null : { t: e.timeStamp, x: e.clientX, y: e.clientY, key };
+  return !!two;
+}
 svg.addEventListener("pointerdown", (e) => {
   svg.focus({ preventScroll: true });
-  const p = at(e), key = e.target.closest?.("[data-k]")?.dataset.k;
+  const p = at(e), key = e.target.closest?.("[data-k]")?.dataset.k, twice = second(e, key);
   if (e.button === 1 || (e.button === 0 && (!EDIT || SPACE || !MAP))) {
     DRAG = { kind: "pan", x: e.clientX, y: e.clientY, view: VIEW, key };
   } else if (e.button !== 0) return;
@@ -583,15 +808,59 @@ svg.addEventListener("pointerdown", (e) => {
     change(() => MAP.tables.push(n));
     return pick(["t:" + n.id]);
   } else if (TOOL === "wall") {
-    if (e.detail > 1) return endWall();
+    if (twice) return endWall();
     (WALL = WALL || []).push(corner(p, e.altKey));
     return hover(e);
+  } else if (NODES[TOOL]) {
+    const kind = TOOL, same = MAP.nodes.filter((n) => n.kind === kind).length + 1;
+    const n = { id: uid(), kind, name: kind === "rack" ? "RACK" : kind === "block" ? "V" + same : String(same), x: Math.round(p[0]), y: Math.round(p[1]), bond: false, note: "", feeds: [], jacks: [] };
+    change(() => MAP.nodes.push(n));
+    return pick(["n:" + n.id]);
+  } else if (CABLES[TOOL]) {
+    const hit = key?.startsWith("n:") ? key.slice(2) : null;
+    if (!RUN) { if (hit) RUN = { a: hit, via: [] }; else toast("start at a block or a NID"); return; }
+    if (hit === RUN.a) return;
+    if (!hit) { if (twice) return; RUN.via.push(turnAt(p, e.altKey)); return hover(e); }
+    const c = { id: uid(), kind: TOOL, a: RUN.a, b: hit, via: RUN.via, first: null }, end = nodeOf(hit), last = c.via.at(-1);
+    if (last && !e.altKey) {              // square into the end
+      const [q, w] = c.via.at(-2) || [nodeOf(c.a).x, nodeOf(c.a).y];
+      if (last[1] === w && last[0] !== q) last[0] = end.x; else if (last[0] === q) last[1] = end.y;
+    }
+    const from = nodeOf(c.a);
+    if (from.kind === "block" && TOOL !== "rj21") {
+      const used = new Set(MAP.cables.filter((x) => x.a === c.a).map((x) => x.first)), count = from.feeds.reduce((s, f) => s + f.count, 0);
+      for (let f = 1; f <= count && !c.first; f += 4) if (!used.has(f)) c.first = f;
+    }
+    RUN = null;
+    put($("#sm-over"), "");
+    change(() => MAP.cables.push(c));
+    return pick(["c:" + c.id]);
   } else if (TOOL === "text") {
     const text = prompt("Text")?.trim();
     if (text) { change(() => MAP.texts.push({ x: Math.round(p[0]), y: Math.round(p[1]), size: 14, text })); pick(["x:" + (MAP.texts.length - 1)]); }
     return setTool("select");
   } else if (key) {
-    if (e.detail === 2) {
+    if (key[0] === "h") {                 // a corner of the picked cable
+      const [, id, i] = key.split(":"), c = MAP.cables.find((x) => x.id === id);
+      if (twice) return change(() => c.via.splice(Number(i), 1));
+      DRAG = { kind: "corner", c, i: Number(i), before: snapshot() };
+      return svg.setPointerCapture(e.pointerId);
+    }
+    if (twice && key[0] === "c") {
+      const c = MAP.cables.find((x) => "c:" + x.id === key), pts = Wiring.path(c, nodeMap());
+      const off = (a, b) => {              // how far p is from the piece a-b
+        const [dx, dy] = [b[0] - a[0], b[1] - a[1]], u = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+        return Math.hypot(a[0] + u * dx - p[0], a[1] + u * dy - p[1]);
+      };
+      const gaps = pts.slice(1).map((q, i) => off(pts[i], q));
+      const i = gaps.indexOf(Math.min(...gaps)), before = snapshot();
+      SEL = new Set([key]);
+      change(() => c.via.splice(i, 0, p.map(Math.round)));
+      DRAG = { kind: "corner", c, i, before };       // held down, it moves at once
+      PAST.pop();                                     // one undo for both
+      return svg.setPointerCapture(e.pointerId);
+    }
+    if (twice) {
       const pod = key[0] === "p" ? key.slice(2) : MAP.tables.find((t) => "t:" + t.id === key)?.pod;
       if (pod) return pick(wholePod(pod));
     }
@@ -609,6 +878,11 @@ svg.addEventListener("pointermove", (e) => {
     const k = DRAG.view.w / innerWidth;
     if (Math.hypot(e.clientX - DRAG.x, e.clientY - DRAG.y) > 4) DRAG.moved = true;
     if (DRAG.moved) { FITTED = false; setView({ ...DRAG.view, x: DRAG.view.x - (e.clientX - DRAG.x) * k, y: DRAG.view.y - (e.clientY - DRAG.y) * k }); }
+  } else if (DRAG.kind === "corner") {
+    const pts = Wiring.path(DRAG.c, nodeMap()), near = [pts[DRAG.i], pts[DRAG.i + 2]], q = p.map(Math.round);
+    if (!e.altKey) near.forEach(([a, b]) => { if (Math.abs(a - q[0]) < 6 * scale()) q[0] = a; if (Math.abs(b - q[1]) < 6 * scale()) q[1] = b; });
+    DRAG.c.via[DRAG.i] = q;
+    drawWires();
   } else if (DRAG.kind === "move") {
     let dx = p[0] - DRAG.p[0], dy = p[1] - DRAG.p[1], guides = "";
     if (!DRAG.moved && Math.hypot(dx, dy) < 4 * scale()) return;
@@ -628,13 +902,15 @@ function drop(e) {
   DRAG = null;
   if (!d) return;
   if (d.kind !== "pan") put($("#sm-over"), "");
-  if (d.kind === "pan" && !d.moved && !EDIT) showInfo(d.key?.startsWith("t:") ? d.key.slice(2) : null, e);
+  if (d.kind === "pan" && !d.moved && !EDIT) showInfo(d.key, e);
+  if (d.kind === "corner") { changed(d.before); draw(); props(); }
   if (d.kind === "move" && d.moved) { changed(d.before); draw(); props(); }
   if (d.kind === "lasso") {
     const b = d.box, inside = (x, y) => x >= b.x && x <= b.r && y >= b.y && y <= b.b;
     pick(!b ? [] : [...MAP.tables.filter((t) => inside(t.x + t.w / 2, t.y + t.h / 2)).map((t) => "t:" + t.id),
       ...MAP.pods.filter((q) => inside(q.x, q.y)).map((q) => "p:" + q.id),
       ...MAP.texts.map((t, i) => (inside(t.x, t.y) ? "x:" + i : "")).filter(Boolean),
+      ...(WIRES ? MAP.nodes.filter((n) => inside(n.x, n.y)).map((n) => "n:" + n.id) : []),
       ...MAP.walls.map((w, i) => (w.every(([x, y]) => inside(x, y)) ? "w:" + i : "")).filter(Boolean)], d.add);
   }
 }
@@ -663,6 +939,18 @@ $("#sm-edit").addEventListener("click", async () => {
   }
   setEdit(!EDIT);
 });
+function setWires(on) {
+  WIRES = on;
+  localStorage.setItem("retro_wiring", on ? "1" : "0");
+  if (!on && (NODES[TOOL] || CABLES[TOOL])) setTool("select");
+  if (!on) SEL.forEach((k) => { if ("nc".includes(k[0])) SEL.delete(k); });
+  $("#sm-wire").classList.toggle("on", on);
+  showInfo(null);
+  draw();
+  props();
+}
+$("#sm-wire").addEventListener("click", () => setWires(!WIRES));
+$("#sm-wire").classList.toggle("on", WIRES);
 $("#sm-fit").addEventListener("click", fit);
 $("#sm-pick").addEventListener("change", async (e) => {
   if (!e.target.value || !mayDrop()) return picker();

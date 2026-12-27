@@ -72,6 +72,44 @@ body.quiet #sm-top { opacity: 0; pointer-events: none; }
 @keyframes sm-ring { 50% { fill: #ffd400; } }
 @keyframes sm-ring-text { 50% { fill: #1a1500; } }
 
+/* the wiring */
+body { --rj21: #d9c7a0; --trunk1: #ff4a4a; --trunk2: #4a86ff; }
+.cable, .cord, .grab { fill: none; stroke-linejoin: round; stroke-linecap: round; pointer-events: none; }
+.cable.rj21 { stroke: var(--rj21); stroke-width: 7; }
+.cable.red, .cord.red { stroke: var(--trunk1); }
+.cable.blue, .cord.blue { stroke: var(--trunk2); }
+.cable.red, .cable.blue { stroke-width: 3; }
+.cable.sel { stroke-width: 8; stroke: var(--accent); }
+.grab { stroke: transparent; stroke-width: 9; pointer-events: stroke; cursor: pointer; }
+.cord { stroke-width: 1.2; stroke-dasharray: 3 2; }
+.cordend.red { fill: var(--trunk1); }
+.cordend.blue { fill: var(--trunk2); }
+.node { cursor: pointer; }
+.node rect { stroke: #000; stroke-width: 1; fill: #f3f3ee; }
+.node.block rect, .node.rack rect { fill: var(--rj21); }
+.node text { fill: #14110a; font-family: var(--mono); font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.node.sel rect { stroke-width: 3 !important; }
+.grip { fill: var(--accent); stroke: #000; cursor: move; }
+.tb.wired rect { fill: var(--panel2); stroke: var(--dim); }
+.tb.wired .st { fill: var(--rj21); font-weight: 700; }
+.wires .pod { opacity: .35; }
+#sm-status .legend.wiring, .wires #sm-status .legend.live { display: none; }
+.wires #sm-status .legend.wiring { display: inline; }
+#sm-status .c { display: inline-block; width: 24px; height: 3px; margin: 0 5px 4px 12px; background: var(--trunk1); }
+#sm-status .c.blue { background: var(--trunk2); }
+#sm-status .c.rj21 { background: var(--rj21); height: 7px; margin-bottom: 2px; }
+#sm-wire.on { border-color: var(--accent); color: var(--accent); }
+.wiretools { display: none; grid-template-columns: 1fr 1fr; gap: 5px; }
+.wires .wiretools { display: grid; }
+#sm-tools .wiretools button { padding: 5px 2px; }
+#sm-tools .c-rj21 { border-left: 5px solid var(--rj21); }
+#sm-tools .c-red { border-left: 5px solid var(--trunk1); }
+#sm-tools .c-blue { border-left: 5px solid var(--trunk2); }
+#sm-props label.tall { flex-direction: column; align-items: stretch; }
+#sm-props label input[type=checkbox] { width: auto; }
+#sm-props textarea { width: 100%; }
+.hint.bad { color: var(--red-hot); }
+
 .editing .tb rect { cursor: move; }
 .editing .pod, .editing .note, .editing .wall { cursor: move; }
 .editing .wall { pointer-events: stroke; }
@@ -83,3 +121,44 @@ body.quiet #sm-top { opacity: 0; pointer-events: none; }
 .lasso { fill: var(--accent); fill-opacity: .08; stroke: var(--accent); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
 .guide { stroke: var(--accent); stroke-width: 1; vector-effect: non-scaling-stroke; stroke-dasharray: 4 4; pointer-events: none; }
 .len { fill: var(--accent); font-family: var(--mono); text-anchor: middle; pointer-events: none; }
+
+.node .tag { fill: var(--rj21); font-weight: 400; paint-order: stroke; stroke: var(--nm-bg); stroke-width: 2px; }
+body:not(.wires) #sm-chartb { display: none; }
+/* the wiring chart: black on white, for paper */
+#sm-chart { position: fixed; inset: 0; z-index: 5; overflow: auto; background: #fff; color: #111; padding: 18px 26px; font: 13px/1.35 system-ui, sans-serif; }
+#sm-chart[hidden] { display: none; }
+#sm-chart .bar { position: sticky; top: 0; float: right; }
+#sm-chart h1 { font-size: 20px; margin: 0 0 6px; color: #111; }
+#sm-chart h2 { font-size: 16px; margin: 18px 0 4px; color: #111; }
+#sm-chart p { margin: 4px 0 8px; }
+#sm-chart .stop { color: #b00000; }
+#sm-chart table { border-collapse: collapse; width: auto; }
+#sm-chart :is(td, th) { border: 1px solid #888; padding: 2px 6px; color: #111; background: none; font: inherit; text-align: left; text-transform: none; letter-spacing: 0; }
+#sm-chart th { font-weight: 700; background: #eee; }
+#sm-chart td b { font-weight: 700; }
+#sm-chart td.red, #sm-chart th.red { background: #ffe3e0; }
+#sm-chart td.blue, #sm-chart th.blue { background: #dfeaff; }
+#sm-chart span.red { color: #b80000; font-weight: 700; }
+#sm-chart span.blue { color: #0040c0; font-weight: 700; }
+#sm-chart .id { white-space: nowrap; }
+#sm-chart .way { font-size: 11px; white-space: nowrap; }
+#sm-chart .way.note { white-space: normal; }
+#sm-chart .nids td:first-child { white-space: nowrap; }
+#sm-chart caption { font-weight: 700; text-align: left; padding: 6px 0 2px; color: #111; }
+#sm-chart .blks { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+#sm-chart .blk { page-break-inside: avoid; }
+#sm-chart .blk .end td { border-bottom: 2px solid #111; }
+#sm-chart tr { page-break-inside: avoid; }
+@media print {
+  @page { size: landscape; margin: 9mm; }
+  body.show { height: auto; overflow: visible; background: #fff; }
+  body.show > :not(#sm-chart) { display: none !important; }
+  #sm-chart { position: static; overflow: visible; padding: 0; font-size: 10.5px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  #sm-chart :is(td, th) { padding: 1px 4px; }
+  #sm-chart .way { font-size: 8px; }
+  #sm-chart .nids { font-size: 9px; width: 100%; line-height: 1.2; }
+  #sm-chart .cbl { font-size: 9.5px; line-height: 1.15; }
+  #sm-chart .bar { display: none; }
+  #sm-chart h2:not(:first-of-type) { page-break-before: always; }
+  #sm-chart h2 { page-break-after: avoid; }
+}

@@ -303,6 +303,14 @@ the map stays. Click a table for its number, router port and phone.
 - *Import DXF* reads a floor plan from a CAD program. Tables have to be closed rectangles with
   their number inside, and the pod's name in the middle of its tables. If the file has several
   plans, you choose one.
+- *Wiring* (W) shows how it's built: the rack, RJ21 cables, distribution blocks, the red and blue
+  cables and the NIDs. Every table shows its block and line (V1-5), and a click on a NID lists its
+  phones, jumpers and router ports. In the editor the same button adds the tools for it. It says
+  so when a plan can't be built: a table without a NID, two tables on one line, a bonded NID with
+  two cables, and how many lines the routers already have on the port that's drawn.
+- *Chart* prints it: jumpers and labels for every NID, the cable list, and what's on each line of
+  the blocks. In the editor, *Cables (ft)* takes the lengths you own; the map then picks one for
+  every cable and tells when none is long enough (the drawn way plus 3 feet).
 - There can be several maps. The routers are asked only while somebody has a map open.
 
 ## RADIUS
@@ -459,6 +467,8 @@ tests/               run against a fake Cisco network, no hardware needed
 .venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag,
                                          # test_callaudit, test_hangup, test_tc
 node tests/test_layout.js
+node tests/test_wiring.js
+node tests/test_mapmerge.js
 ```
 
 They use a temporary folder instead of your `config.json` and `data/`, and talk only to

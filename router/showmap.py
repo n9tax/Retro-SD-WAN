@@ -5,7 +5,8 @@ A map is in inches, x to the right and y down:
    pods:   [{id, name, prefix, x, y}],              x, y: where the name goes
    tables: [{id, x, y, w, h, label, pod, number}],  number None: prefix + label
    walls:  [[[x, y], ...], ...],                    doors too, arcs as short lines
-   texts:  [{x, y, size, text}]}
+   texts:  [{x, y, size, text}],
+   nodes, cables:  the wiring, see static/wiring.js}
 
 drawings()  a CAD file (DXF) -> the floor plans in it, as maps without id
 check()     a map as it came from the browser -> a clean one, or ValidationError
@@ -24,6 +25,10 @@ from router.generate import ValidationError
 
 KEYPAD = {c: d for d, cs in {"2": "ABC", "3": "DEF", "4": "GHI", "5": "JKL", "6": "MNO",
                              "7": "PQRS", "8": "TUV", "9": "WXYZ"}.items() for c in cs}
+
+
+class Newer(ValidationError):
+    """Somebody saved this map since the editor opened it."""
 
 
 # ---------- numbers ----------
@@ -69,10 +74,29 @@ def _digits(v, what):
     return v
 
 
+def _one_of(v, what):
+    if v not in what:
+        raise ValidationError("the map's wiring is damaged")
+    return v
+
+
+def _node(n):
+    """The rack, a distribution block or a NID."""
+    feeds, jacks = n.get("feeds") or [], n.get("jacks") or []
+    if len(feeds) > 8 or len(jacks) > 4:
+        raise ValidationError("a NID has four phone jacks, and a block takes lines from at most 8 places")
+    if not all(re.fullmatch(r"\d+(/\d+)*", _text(f["port"], 16)) for f in feeds):
+        raise ValidationError("a block's first port has to look like 2/0")
+    return {"id": _text(n["id"], 40), "kind": _one_of(n["kind"], ("rack", "block", "nid")), "name": _text(n.get("name"), 40),
+            "x": _num(n["x"]), "y": _num(n["y"]), "bond": bool(n.get("bond")), "note": _text(n.get("note"), 200),
+            "feeds": [{"router": _text(f["router"], 40), "port": _text(f["port"], 16), "count": int(_num(f["count"], 1, 96))} for f in feeds],
+            "jacks": [{"table": _text(j["table"], 40), "on": _one_of(j["on"], ("red", "blue")), "pos": int(_num(j["pos"], 1, 4))} for j in jacks]}
+
+
 def check(m):
     if not isinstance(m, dict):
         raise ValidationError("that's not a map")
-    lists = {k: m.get(k) or [] for k in ("pods", "tables", "walls", "texts")}
+    lists = {k: m.get(k) or [] for k in ("pods", "tables", "walls", "texts", "nodes", "cables")}
     if any(not isinstance(v, list) for v in lists.values()) or sum(map(len, lists.values())) > 6000:
         raise ValidationError("the map is too big or damaged")
     try:
@@ -85,21 +109,30 @@ def check(m):
         walls = [[[_num(x), _num(y)] for x, y in w][:2000] for w in lists["walls"]]
         texts = [{"x": _num(t["x"]), "y": _num(t["y"]), "size": _num(t.get("size", 12), 1, 600),
                   "text": _text(t.get("text"), 200)} for t in lists["texts"]]
+        nodes = [_node(n) for n in lists["nodes"]]
+        stock = sorted({int(_num(s, 1, 1000)) for s in (m.get("stock") or [])[:20]})
+        cables = [{"id": _text(c["id"], 40), "kind": _one_of(c["kind"], ("rj21", "red", "blue")), "a": _text(c["a"], 40),
+                   "b": _text(c["b"], 40), "via": [[_num(x), _num(y)] for x, y in c.get("via") or []][:200],
+                   "first": None if c.get("first") is None else int(_num(c["first"], 1, 997))} for c in lists["cables"]]
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         if isinstance(e, ValidationError):
             raise
         raise ValidationError("the map is damaged") from e
-    for what, ids in (("pods", pods), ("tables", tables)):
+    for what, ids in (("pods", pods), ("tables", tables), ("NIDs or blocks", nodes), ("cables", cables)):
         if len({x["id"] for x in ids}) != len(ids) or not all(x["id"] for x in ids):
             raise ValidationError(f"two {what} have the same id")
     known = {p["id"] for p in pods}
     for t in tables:
         t["pod"] = t["pod"] if t["pod"] in known else None
+    known, ends = {t["id"] for t in tables}, {n["id"] for n in nodes}
+    for n in nodes:
+        n["jacks"] = [j for j in n["jacks"] if j["table"] in known]
+    cables = [c for c in cables if c["a"] in ends and c["b"] in ends and c["a"] != c["b"]]
     name = _text(m.get("name"), 80)
     if not name:
         raise ValidationError("give the map a name")
     return {"name": name, "pods": pods, "tables": tables, "walls": [w for w in walls if len(w) > 1],
-            "texts": [t for t in texts if t["text"]]}
+            "texts": [t for t in texts if t["text"]], "nodes": nodes, "cables": cables, "stock": stock}
 
 
 # ---------- the store ----------
@@ -140,7 +173,7 @@ class Store:
             if mid and not old:
                 raise ValidationError("this map was deleted meanwhile; save it under a new name")
             if old and old["rev"] != rev:
-                raise ValidationError("somebody else saved this map meanwhile; reload it, or save yours under a new name")
+                raise Newer("somebody else saved this map meanwhile")
             if any(x["name"].lower() == m["name"].lower() and x is not old for x in d["maps"]):
                 raise ValidationError(f"there is already a map called {m['name']}")
             new = {"id": mid or f"m{int(time.time() * 1000):x}", "rev": (old["rev"] if old else 0) + 1, "saved": time.time(), **m}

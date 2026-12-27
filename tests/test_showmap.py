@@ -115,6 +115,16 @@ def test_store():
     bad(tables=[{**t, "x": "1"}]), bad(tables=[{**t, "number": "12a"}]), bad(tables=[{}]), bad(tables=[5]), bad(walls=[[[1]]])
     bad(pods=[{**p, "prefix": "<b>"}]), bad(texts=[{}]), bad(walls=[[]] * 7000), refused(M.check, [])
     assert M.check({**plan(), "tables": [{**t, "pod": "gone"}]})["tables"][0]["pod"] is None
+    node = {"id": "n", "kind": "nid", "name": "IBM A", "x": 1, "y": 2, "bond": 1, "jacks": [{"table": "t1", "on": "red", "pos": 1}, {"table": "gone", "on": "blue", "pos": 2}]}
+    block = {"id": "b", "kind": "block", "name": "V1", "x": 1, "y": 2, "feeds": [{"router": "GW", "port": "2/0", "count": 16}]}
+    cable = {"id": "c", "kind": "red", "a": "b", "b": "n", "via": [[1, 2]], "first": 5}
+    w = M.check({**plan(), "nodes": [node, block], "cables": [cable, {**cable, "id": "d", "b": "gone"}]})
+    assert w["cables"] == [cable] and w["nodes"][0]["bond"] is True and len(w["nodes"][0]["jacks"]) == 1 and w["nodes"][1]["feeds"] == block["feeds"]
+    assert M.check(w) == w and M.check(plan())["nodes"] == []
+    assert M.check({**plan(), "stock": [50, 25, 25]})["stock"] == [25, 50] and bad(stock=["x"]) and bad(stock=5)
+    bad(nodes=[{**node, "kind": "x"}]), bad(nodes=[node, node]), bad(nodes=[{**node, "jacks": node["jacks"] * 3}]), bad(nodes=[{**node, "jacks": [{"table": "t1"}]}])
+    bad(nodes=[{**block, "feeds": [{"router": "GW", "port": "x", "count": 1}]}]), bad(nodes=[{**node, "jacks": [{"table": "t1", "on": "red", "pos": 5}]}])
+    bad(nodes=[node, block], cables=[{**cable, "kind": "green"}]), bad(nodes=[node, block], cables=[{**cable, "via": [[1]]}])
     print("store OK")
 
 
@@ -163,7 +173,7 @@ def test_live():
     for data in ({}, {"file": (io.BytesIO(b"AC1032\0\0"), "a.dxf")}, {"file": (io.BytesIO(b"junk"), "a.dxf")}):
         assert c.post("/api/showmap/import", data=data).status_code == 400
     m = c.post("/api/showmap/save", json={"map": first}).json["map"]
-    assert c.post("/api/showmap/save", json={"map": first, "id": m["id"], "rev": 9}).status_code == 400
+    assert c.post("/api/showmap/save", json={"map": first, "id": m["id"], "rev": 9}).status_code == 409
     assert c.post("/api/showmap/save", json={}).status_code == 400
 
     def live():

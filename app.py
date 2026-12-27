@@ -4264,7 +4264,10 @@ def api_showmap_import():
 @app.route("/api/showmap/save", methods=["POST"])
 def api_showmap_save():
     b = request.json or {}
-    m = _showmaps.save(b.get("map"), b.get("id"), b.get("rev"))
+    try:
+        m = _showmaps.save(b.get("map"), b.get("id"), b.get("rev"))
+    except showmapmod.Newer as e:                # the page merges both and saves again
+        return api_error(str(e), 409)
     print(f"[showmap] {g.user['name'] if g.user else 'someone'} saved {m['name']}: {len(m['tables'])} tables", flush=True)
     return jsonify({"map": m, "maps": _showmaps.list()})
 

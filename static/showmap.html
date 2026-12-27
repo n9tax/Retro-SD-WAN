@@ -10,7 +10,7 @@
 </head>
 <body class="show">
 <svg id="sm" xmlns="http://www.w3.org/2000/svg" tabindex="0" aria-label="floor plan">
-  <g id="sm-walls"></g><g id="sm-tables"></g><g id="sm-names"></g><g id="sm-over"></g>
+  <g id="sm-walls"></g><g id="sm-tables"></g><g id="sm-wires"></g><g id="sm-names"></g><g id="sm-over"></g>
 </svg>
 <p id="sm-empty" hidden></p>
 
@@ -19,6 +19,8 @@
   <select id="sm-pick" title="Which map"></select>
   <span id="sm-dirty" hidden>not saved</span>
   <span class="grow"></span>
+  <button id="sm-wire" class="small" title="NIDs, blocks and cables (W)">Wiring</button>
+  <button id="sm-chartb" class="small" data-act="chart" title="How to label, jumper and connect everything, to print">Chart</button>
   <button id="sm-fit" class="small">Fit</button>
   <button id="sm-edit" class="small">Edit</button>
   <button id="sm-full" class="small accent">Full screen</button>
@@ -29,6 +31,14 @@
   <button data-tool="t8" title="Place 8-foot tables (8). R turns them">8&prime; table</button>
   <button data-tool="t6" title="Place 6-foot tables (6). R turns them">6&prime; table</button>
   <button data-tool="wall" title="Draw walls (W): click the corners, double-click or Enter ends. Alt: any angle">Wall</button>
+  <div class="wiretools">
+  <button data-tool="nid" title="Place NIDs, then choose their tables on the right">NID</button>
+  <button data-tool="block" title="A distribution block; its lines are set on the right">Block</button>
+  <button data-tool="rack" title="Where the routers stand">Rack</button>
+  <button data-tool="rj21" class="c-rj21" title="Click the rack, the corners, then the block">RJ21</button>
+  <button data-tool="red" class="c-red" title="Trunk 1: click a block or NID, the corners, then the next NID">Red</button>
+  <button data-tool="blue" class="c-blue" title="Trunk 2: click a block or NID, the corners, then the next NID">Blue</button>
+  </div>
   <button data-tool="text" title="Write something on the floor (T)">Text</button>
   <hr>
   <button data-act="turn" title="Turn a quarter (R)">Turn</button>
@@ -51,14 +61,20 @@
 
 <div id="sm-status" class="hud">
   <span id="sm-counts"></span>
-  <span class="legend">
+  <span class="legend live">
     <i class="k plugged"></i>phone found <i class="k offhook"></i>off hook <i class="k ringing"></i>ringing
     <i class="k connected"></i>in a call <i class="k failed"></i>call failed <i class="k idle"></i>nothing heard
     <i class="k none"></i>no line
   </span>
+  <span class="legend wiring">
+    <i class="c rj21"></i>RJ21 <i class="c red"></i>trunk 1 <i class="c blue"></i>trunk 2 &nbsp; V1-5: block V1, line 5
+  </span>
   <span id="sm-bad" class="bad"></span>
 </div>
+<section id="sm-chart" hidden></section>
 <div id="toast"></div>
+<script src="wiring.js"></script>
+<script src="mapmerge.js"></script>
 <script src="showmap.js"></script>
 </body>
 </html>
