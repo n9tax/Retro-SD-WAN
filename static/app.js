@@ -83,7 +83,8 @@ function deviceRole() {
 
 async function loadDevices() {
   const d = await api("/api/devices");
-  DEVICES = d.devices;
+  const inUse = d.devices.filter((x) => !x.off), was = DEVICE;
+  DEVICES = inUse.length ? inUse : d.devices;  // deactivated gear is on the Devices tab only
   if (!DEVICE || !DEVICES.some((x) => x.id === DEVICE))
     DEVICE = DEVICES.length ? DEVICES[0].id : null;
   const list = DEVICES.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join("");
@@ -94,7 +95,14 @@ async function loadDevices() {
   }
   sel.value = DEVICE;
   showAvatar(d.user);
-  applyRoleTabs();
+  if (was && was !== DEVICE && activeTab() !== "settings") sel.dispatchEvent(new Event("change"));
+  else {
+    applyRoleTabs();
+    if (was && was !== DEVICE) {               // not the tab itself: somebody may be typing there
+      T1_SELECTED = CONSOLE_PROMPT = null;
+      loadState().catch(() => {});
+    }
+  }
 }
 
 function applyRoleTabs() {
@@ -2721,7 +2729,7 @@ let DEV_EDIT = [];
 let DEV_KNOWN = [];         // the devices that existed when this page read the list
 function devRow(d, i) {
   const div = document.createElement("div");
-  div.className = "alloc";
+  div.className = "alloc" + (d.off ? " dev-off" : "");
   div.innerHTML = `
     <label>Name <input data-df="name" value="${esc(d.name || "")}" style="width:11em"></label>
     <label>Role <select data-df="role">
@@ -2749,7 +2757,8 @@ function devRow(d, i) {
     <label>NMC address <input data-df="nmc_host" value="${esc(d.nmc?.host || "")}" placeholder="SNMP, slot 17" style="width:9em"></label>
     <label>Read community <input data-df="nmc_community" value="${esc(d.nmc?.community || "")}" placeholder="public" style="width:6em"></label>
     <label>Write community <input data-df="nmc_write_community" type="password" value="${esc(d.nmc?.write_community || "")}" placeholder="private" style="width:6em"></label>` : ""}
-    <button class="small" data-devconnect="${i}">connect</button>
+    ${d.off ? `<span class="tc-pill">deactivated</span>` : `<button class="small" data-devconnect="${i}">connect</button>`}
+    <button class="small" data-devoff title="${d.off ? "Use this device again" : "Keep it here, but don't contact it"}">${d.off ? "activate" : "deactivate"}</button>
     <button class="del danger small">remove</button>`;
   div.querySelectorAll("[data-df]").forEach((inp) =>
     inp.addEventListener("input", () => {
@@ -2770,7 +2779,16 @@ function devRow(d, i) {
     DEV_EDIT.splice(i, 1);
     renderDevices();
   });
-  div.querySelector("[data-devconnect]").addEventListener("click", async (ev) =>
+  div.querySelector("[data-devoff]").addEventListener("click", (ev) =>
+    busy(ev.target, async () => {
+      d.off = !d.off;
+      try { await saveDevices(); } catch (e) { d.off = !d.off; throw e; }
+      toast(d.off ? `${d.name} is deactivated: nothing contacts it until you activate it` : `${d.name} is active again`);
+      renderDevices();
+      await loadDevices();
+      loadMonitorStatus().catch(() => {});
+    }).catch(() => {}));
+  div.querySelector("[data-devconnect]")?.addEventListener("click", async (ev) =>
     busy(ev.target, async () => {
       await saveDevices();
       const r = await api("/api/connect", { body: { device: d.id, transport: d.transport } });

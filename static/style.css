@@ -184,6 +184,7 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 .alloc .tag { font-family: var(--mono); font-weight: 700; min-width: 60px; }
 .alloc label { flex-direction: row; align-items: center; gap: 6px; }
 .alloc .del { margin-left: auto; }
+.alloc.dev-off label { opacity: .5; }
 
 .btn-row { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
 .apply-row { border-top: 1px solid var(--line); padding-top: 14px; }
@@ -325,6 +326,8 @@ tr.tr-detail > td { background: var(--detail-bg); padding: 12px; }
 .nm-led.on { fill: var(--green); }
 .nm-led.off { fill: var(--red-hot); }
 .nm-led.stale { fill: var(--accent); }
+.nm-led.idle { fill: var(--dim); }
+.nm-shape.idle { fill: var(--nm-cloud); stroke: var(--dim); stroke-dasharray: 5,3; }
 .nm-if { fill: var(--nm-if); font-size: 10px; font-family: var(--mono); text-anchor: middle;
   paint-order: stroke; stroke: var(--nm-bg); stroke-width: 3px; pointer-events: none; }
 .nm-lbl { cursor: pointer; }

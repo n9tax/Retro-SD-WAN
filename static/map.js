@@ -418,7 +418,7 @@ function nmRender() {
     });
   }
 
-  const nodeOff = (k) => { const n = vm.nodes.get(k).n; return n.managed && !n.online; };
+  const nodeOff = (k) => { const n = vm.nodes.get(k).n; return n.managed && !n.online && !n.deactivated; };
   // a clicked device: its links and the devices at their other ends stand
   // out (in a second colour), everything else steps back
   const focus = NM_SEL?.type === "node" && shown.has(NM_SEL.id) ? NM_SEL.id : null;
@@ -530,21 +530,21 @@ function nmRender() {
   for (const v of vm.nodes.values()) {
     if (!shown.has(v.key)) continue;
     const p = NM_POS[v.key], st = NM_STYLE[v.kind], n = v.n;
-    const off = n.managed && !n.online;
+    const off = n.managed && !n.online && !n.deactivated;
     const sel = NM_SEL?.type === "node" && NM_SEL.id === v.key;
     const tip = [v.title, v.host !== v.title ? v.host : "", v.sub, ...(v.nets?.length > 1 ? v.nets : []),
                  ...(n.detail || []).slice(0, 12),
-                 off ? (n.stale ? "UNREACHABLE — showing last-known links: " : "UNREACHABLE: ") + (n.error || "") : ""]
+                 off ? (n.stale ? "UNREACHABLE — showing last-known links: " : "UNREACHABLE: ") + (n.error || "") : n.deactivated ? "deactivated on the Devices tab" : ""]
       .filter(Boolean).join("\n");
     const rel = !focus || v.key === focus ? "" : nbKeys.has(v.key) ? " nb" : " faded";
     nodesSvg += `<g data-nm-node="${esc(v.key)}" class="nm-node${sel ? " sel" : ""}${rel}${NM_MULTI.has(v.key) ? " multi" : ""}">
       <title>${esc(tip)}</title>
       <rect x="${p.x - v.w / 2}" y="${p.y - v.h / 2}" width="${v.w}" height="${v.h}" rx="${st.rx}"
-        class="nm-shape k-${v.kind}${off ? " off" : ""}${!n.managed && v.kind !== "lan" && v.kind !== "cloud" ? " unmon" : ""}" stroke-width="${sel ? 3 : n.managed ? 2 : 1.5}"
+        class="nm-shape k-${v.kind}${off ? " off" : n.deactivated ? " idle" : ""}${!n.managed && v.kind !== "lan" && v.kind !== "cloud" ? " unmon" : ""}" stroke-width="${sel ? 3 : n.managed ? 2 : 1.5}"
         ${st.dash || n.stale ? `stroke-dasharray="${st.dash || "5,3"}"` : ""}/>
       <text x="${p.x}" y="${p.y + (v.sub ? -3 : 4.5)}" class="nm-title">${esc(v.title)}</text>
       ${v.sub ? `<text x="${p.x}" y="${p.y + 13}" class="nm-sub">${esc(v.sub.length > 44 ? v.sub.slice(0, 43) + "…" : v.sub)}</text>` : ""}
-      ${n.managed ? `<circle cx="${p.x + v.w / 2 - 7}" cy="${p.y - v.h / 2 + 7}" r="3.5" class="nm-led ${n.online ? "on" : n.stale ? "stale" : "off"}"/>` : ""}
+      ${n.managed ? `<circle cx="${p.x + v.w / 2 - 7}" cy="${p.y - v.h / 2 + 7}" r="3.5" class="nm-led ${n.deactivated ? "idle" : n.online ? "on" : n.stale ? "stale" : "off"}"/>` : ""}
     </g>`;
   }
 
@@ -659,7 +659,7 @@ function nmStatus() {
   const el = $("#nm-status");
   if (!NM?.graph) { el.textContent = ""; return; }
   const vm = NM_VM;
-  const managed = [...vm.nodes.values()].filter((v) => v.n.managed);
+  const managed = [...vm.nodes.values()].filter((v) => v.n.managed && !v.n.deactivated);
   const down = managed.filter((v) => !v.n.online);
   const ago = NM.discovered_at ? fmtAgo(Date.now() / 1000 - NM.discovered_at) + " ago" : "never";
   el.innerHTML = `discovered ${esc(ago)}${NM.took_sec != null ? ` (took ${NM.took_sec} s)` : ""} · ` +
@@ -686,14 +686,14 @@ function nmDetail() {
     }).join("");
     html = `<h3>${esc(v.title)} <span class="dim">${esc(v.host !== v.title ? v.host : "")}</span></h3>
       <div class="nm-detail-grid"><table class="kv">
-        ${row("Status", n.managed ? (n.online ? `<span class="ok">monitored, reachable</span>` : `<span class="bad">unreachable${n.stale ? " (last-known links shown)" : ""}</span>${n.error ? "<br><span class='dim'>" + esc(n.error) + "</span>" : ""}`) : v.kind === "cloud" ? "outside our view" : "discovered neighbour (not monitored)")}
+        ${row("Status", n.deactivated ? "deactivated on the Devices tab" : n.managed ? (n.online ? `<span class="ok">monitored, reachable</span>` : `<span class="bad">unreachable${n.stale ? " (last-known links shown)" : ""}</span>${n.error ? "<br><span class='dim'>" + esc(n.error) + "</span>" : ""}`) : v.kind === "cloud" ? "outside our view" : "discovered neighbour (not monitored)")}
         ${row("Platform", esc(n.platform || ""))}
         ${v.nets?.length > 1 ? row("Networks", v.nets.map(esc).join("<br>")) : ""}
         ${row("Addresses", (n.detail || []).map(esc).join("<br>"))}
       </table>
       ${links ? `<table class="kv"><tr><th colspan="3">Links</th></tr>${links}</table>` : ""}</div>
       <div class="btn-row">
-        ${n.managed ? `<button class="small accent" data-nmdash="${esc(n.device_id || v.key)}">Open dashboard</button>` : ""}
+        ${n.managed && !n.deactivated ? `<button class="small accent" data-nmdash="${esc(n.device_id || v.key)}">Open dashboard</button>` : ""}
       </div>`;
   } else {
     const e = NM_VM.edges.find((x) => x.id === NM_SEL.id);

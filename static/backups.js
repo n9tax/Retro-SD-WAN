@@ -21,7 +21,8 @@ function renderBackups() {
        b.next_run ? `next automatic run ${fmtWhen(Math.max(b.next_run, Date.now() / 1000))}` : "automatic backups are off"]
       .join(" · ");
   $("#bk-table tbody").innerHTML = b.devices.map((d) => {
-    const [h, status] = d.error && (!d.last_ok || d.last_attempt > d.last_ok)
+    const [h, status] = d.off ? ["unknown", "deactivated"]
+      : d.error && (!d.last_ok || d.last_attempt > d.last_ok)
       ? ["bad", `failed: ${d.error}`]
       : !d.versions ? ["unknown", "never backed up"]
       : d.changed_last_run && d.versions === 1 ? ["ok", "first backup"]
@@ -30,7 +31,7 @@ function renderBackups() {
     return `<tr><td>${hdot(h)}</td><td>${esc(d.name)}${d.hostname ? ` <span class="dim">${esc(d.hostname)}</span>` : ""}</td>
       <td>${fmtWhen(d.last_ok)}</td><td>${fmtWhen(d.last_change)}</td>
       <td class="num">${d.versions}</td><td class="${h === "bad" ? "bad" : h === "warn" ? "" : "dim"}">${esc(status)}</td>
-      <td style="white-space:nowrap"><button class="small" data-bk-one="${esc(d.id)}">back up</button>
+      <td style="white-space:nowrap">${d.off ? "" : `<button class="small" data-bk-one="${esc(d.id)}">back up</button>`}
         ${d.versions ? `<button class="small" data-bk-view="${esc(d.id)}">view</button>` : ""}</td></tr>`;
   }).join("");
   $$("#bk-table [data-bk-one]").forEach((btn) => btn.addEventListener("click", () =>

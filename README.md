@@ -224,6 +224,11 @@ Show-day checklist:
 
 ## Devices & transports
 
+**Deactivate** on the Devices tab keeps a device and its settings in the list, but the app stops
+contacting it in any way: no logins, no SNMP, no backups. It leaves the selector and shows grey on
+the map; its old backups stay readable, and the call audit uses the last one. For gear that's
+packed away, or whose address something else has now.
+
 Devices are configured on the **Devices** tab (stored in `config.json`): name,
 role (router, switch, UniFi, Total Control), and per-device transport —
 

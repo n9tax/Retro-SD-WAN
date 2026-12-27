@@ -53,7 +53,7 @@ async function lgState() {
     return `<tr><td>${esc(x.name)}</td><td class="mono">${esc(x.address)}</td><td>${x.last ? lgWhen(x.last) : "never"}</td>
       <td class="num">${x.day ?? 0}</td><td class="num${x.bad ? " bad" : ""}">${x.bad ?? 0}</td>
       <td class="mono">${x.to ? esc(x.to.join(", ")) || "nowhere" : ""}</td>
-      <td>${d.admin && can ? `<button class="small" data-lg="${esc(x.id)}">Point here</button>` : can ? "" : "set up on the device"}</td></tr>`;
+      <td>${x.off ? "deactivated" : d.admin && can ? `<button class="small" data-lg="${esc(x.id)}">Point here</button>` : can ? "" : "set up on the device"}</td></tr>`;
   }).join("") || `<tr><td colspan="7" class="hint">no gear yet</td></tr>`;
   $("#lg-days").value = d.days;
   $("#lg-max").value = d.max_mb;
@@ -101,7 +101,7 @@ const LG_WAIT = "it has other changes that aren't saved yet, so check those and 
 const lgResult = (name, r) => r.ok ? `${name}: done${r.saved ? " and saved" : r.unsaved ? `, not saved: ${LG_WAIT}` : ", but saving its config failed"}.`
   : `${name}: ${r.error}${r.undone ? " The old settings are back." : ""}`;
 $("#lg-all").addEventListener("click", async (e) => {
-  const todo = LG.gear.filter((x) => ["router", "switch", "tc"].includes(x.role));
+  const todo = LG.gear.filter((x) => !x.off && ["router", "switch", "tc"].includes(x.role));
   if (!confirm(`Point ${todo.length} devices here, and take out every other log server they send to? ` +
     "Each one's config is saved once a message has come in, unless it has other unsaved changes. This takes a few seconds per device.")) return;
   await busy(e.target, async () => {

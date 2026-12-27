@@ -14,6 +14,8 @@ import sandbox                                   # noqa: E402
 
 DEV = "gw"
 sandbox.config({"devices": [{"id": DEV, "name": "GW", "role": "router", "transport": "telnet",
+                             "telnet": {"host": "127.0.0.1", "port": 1}},
+                            {"id": "other", "name": "GW2", "role": "router", "transport": "telnet",
                              "telnet": {"host": "127.0.0.1", "port": 1}}],
                 "call_audit": {"systems": [{"id": "total-control", "name": "Total Control", "numbers": "6000"}]}})
 import app as A                                  # noqa: E402

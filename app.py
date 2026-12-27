@@ -197,10 +197,19 @@ def save_settings(s):
         os.replace(tmp, CONFIG_PATH)
 
 
-def ios_devices(s=None):
+def ios_devices(s=None, off=False):
     """The configured devices that speak IOS (a Total Control doesn't, so
-    traffic, backups and the like skip it)."""
-    return [d for d in (s or load_settings())["devices"] if d.get("role") != "tc"]
+    traffic, backups and the like skip it). off: also the deactivated ones."""
+    return [d for d in (s or load_settings())["devices"] if d.get("role") != "tc" and (off or not d.get("off"))]
+
+
+def _in_use(conf):
+    """conf again, unless the device is deactivated on the Devices tab. Everything
+    that contacts one passes here: hub.session(), each new login of a session
+    somebody still holds, and whatever goes by SNMP."""
+    if conf.get("off"):
+        raise RouterError(f"{conf.get('name') or conf['id']} is deactivated (Devices tab)")
+    return conf
 
 
 app = Flask(__name__, static_folder=os.path.join(BASE, "static"), static_url_path="")
@@ -237,13 +246,12 @@ class DeviceHub:
         with self.lock:
             if self.closing:
                 raise RouterError("the app is shutting down")
+            conf = _in_use(self.device_conf(dev_id))
             if dev_id not in self.sessions:
-                self.device_conf(dev_id)  # validate id
-                conf = self.device_conf(dev_id)
                 cls = (tcmod.ArcSession if conf.get("role") == "tc"
                        else RouterSession)
                 self.sessions[dev_id] = cls(
-                    lambda d=dev_id: self.device_conf(d))
+                    lambda d=dev_id: _in_use(self.device_conf(d)))
             return self.sessions[dev_id]
 
     def dev_state(self, dev_id):
@@ -650,9 +658,9 @@ def api_radius():
         "users": [{**u, "last_login": last.get(u["name"])} for u in _radius_store.users()],
         "clients": _radius_store.clients(), "ignored": _radius.ignored, **_radius_log.recent(),
         "chassis": [{"id": d["id"], "name": d["name"], "done": _dev_host(d) in have}
-                    for d in load_settings()["devices"] if d.get("role") == "tc"],
+                    for d in load_settings()["devices"] if d.get("role") == "tc" and not d.get("off")],
         "gear": [{"id": d["id"], "name": d["name"], "done": _dev_host(d) in have}
-                 for d in load_settings()["devices"] if d.get("role") in ("router", "switch") and _dev_host(d)]})
+                 for d in ios_devices() if d.get("role") in ("router", "switch") and _dev_host(d)]})
 
 
 @app.route("/api/radius/server", methods=["POST"])
@@ -812,7 +820,7 @@ def api_logs_state():
         raw = (hub.dev_state(d["id"]) or {}).get("raw_config")
         if not raw and (vers := _backups.versions(d["id"])):
             raw = _backups.read(d["id"], vers[-1]["id"])
-        gear.append({"id": d["id"], "name": d["name"], "address": _dev_host(d), "role": d["role"],
+        gear.append({"id": d["id"], "name": d["name"], "address": _dev_host(d), "role": d["role"], "off": bool(d.get("off")),
                      "to": syslogmod.sends_to(raw) if raw and d["role"] in ("router", "switch") else None,
                      **heard.pop(_dev_host(d), {})})
     c = _syslog_conf()
@@ -903,7 +911,7 @@ def api_devices():
         st = hub.dev_state(d["id"])
         out.append({
             "id": d["id"], "name": d["name"], "role": d.get("role", "router"),
-            "transport": d.get("transport", "serial"),
+            "off": bool(d.get("off")), "transport": d.get("transport", "serial"),
             "connected": bool(sess and sess.connected),
             "hostname": sess.hostname if sess else None,
             "last_refresh": st["last_refresh"],
@@ -1211,7 +1219,7 @@ def api_ospf_status():
 # owns slot inventory and every modem / timeslot's live state.
 
 def _tc_nmc(dev):
-    n = hub.device_conf(dev).get("nmc") or {}
+    n = _in_use(hub.device_conf(dev)).get("nmc") or {}
     if not n.get("host"):
         return None
     return tcmod.NmcClient(n["host"], n.get("community") or "public",
@@ -2074,7 +2082,7 @@ def _poll_traffic(dev, background=False):
     res = _traffic.cached(dev, max_age=3)
     if res is not None:
         return res
-    conf = hub.device_conf(dev)
+    conf = _in_use(hub.device_conf(dev))
     if conf.get("role") == "tc":
         raise ValidationError("the Total Control's traffic isn't read here — "
                               "see its Chassis tab")
@@ -2582,6 +2590,9 @@ def _save_netmap(m):
 
 
 def _netmap_reply(m):
+    off = {d["id"] for d in load_settings()["devices"] if d.get("off")}
+    for n in (m.get("graph") or {}).get("nodes", []):
+        n["deactivated"] = n.get("device_id") in off
     return jsonify({"graph": m.get("graph"),
                     "positions": m.get("positions", {}),
                     "discovered_at": m.get("discovered_at"),
@@ -4112,7 +4123,7 @@ class LineWatcher:
                 s = load_settings()
                 wait = max(10, int(s["monitoring"].get("lines_sec", 20)))
                 if s["monitoring"].get("background", True):
-                    due = [d["id"] for d in s["devices"] if d.get("role") == "router"
+                    due = [d["id"] for d in ios_devices(s) if d.get("role") == "router"
                            and self.not_before.get(d["id"], 0) <= t0]
                     threads = [threading.Thread(target=self.look, args=(d,), daemon=True) for d in due]
                     for t in threads:
@@ -4686,11 +4697,11 @@ def _backup_summary():
     st = _backups.state()
     run = st.get("_run", {})
     devices = []
-    for d in ios_devices(s):
+    for d in ios_devices(s, off=True):
         vers = _backups.versions(d["id"])
         sess = hub.sessions.get(d["id"])
         devices.append({
-            "id": d["id"], "name": d.get("name"),
+            "id": d["id"], "name": d.get("name"), "off": bool(d.get("off")),
             "hostname": sess.hostname if sess else None,
             "versions": len(vers), "latest": vers[-1] if vers else None,
             "changed_last_run": d["id"] in run.get("changed", []),
@@ -4709,7 +4720,7 @@ def api_backups():
 @app.route("/api/backups/run", methods=["POST"])
 def api_backups_run():
     ids = (request.json or {}).get("devices") or None
-    known = {d["id"] for d in ios_devices()}
+    known = {d["id"] for d in ios_devices(off=True)}
     if ids and not set(ids) <= known:
         return api_error("unknown device", 400)
     results = run_backups(ids)
@@ -4756,7 +4767,7 @@ def api_backup_version(dev, vid):
 def api_backups_zip():
     s = load_settings()
     names = {}
-    for d in ios_devices(s):
+    for d in ios_devices(s, off=True):
         sess = hub.sessions.get(d["id"])
         names[d["id"]] = (sess.hostname if sess and sess.hostname else None) or d.get("name") or d["id"]
     data = _backups.zip(names, all_versions=request.values.get("all") == "1")
@@ -4839,6 +4850,9 @@ def api_settings():
         if "devices" in body:
             for i in stale:
                 hub.forget_device(i)
+                with _tc_watch_lock:
+                    if w := _tc_watches.pop(i, None):
+                        w[1].seen = 0            # stops reading modems
         _autopoll.configure(s)
         return jsonify({"ok": True, "settings": _masked(s)})
     return jsonify(_masked(load_settings()))
@@ -4869,6 +4883,8 @@ class AutoPoller:
             if not self.enabled:
                 continue
             try:
+                if hub.device_conf(hub.default_id("router")).get("off"):
+                    continue
                 poll_cdr_once()
             except Exception as e:
                 print(f"[autopoll] {e}")
@@ -4895,8 +4911,9 @@ def _ssl_context(s):
 
 def _first_connect():
     try:
-        rid = hub.default_id("router")
-        print(f"Router connected: {hub.session(rid).connect()}", flush=True)
+        rid = next((d["id"] for d in ios_devices() if d.get("role") == "router"), None)
+        if rid:
+            print(f"Router connected: {hub.session(rid).connect()}", flush=True)
     except Exception as e:
         print(f"Router not connected yet: {e}", flush=True)
 

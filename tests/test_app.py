@@ -403,6 +403,41 @@ def test_call_audit(c):
     print("call audit OK")
 
 
+def test_deactivate(c):
+    """A deactivated device keeps its settings, and nothing gets through to it."""
+    def switch(off):
+        devs = ok(c.get("/api/settings"))["devices"]
+        next(d for d in devs if d["id"] == VG)["off"] = off
+        ok(c.post("/api/settings", json={"devices": devs, "known": [d["id"] for d in devs]}))
+    listed = lambda path, key: {d["id"]: d for d in ok(c.get(path))[key]}          # noqa: E731
+    before = A.hub.device_conf(VG)
+    held = A.hub.session(VG)                    # a request that is still at it
+    held.run("show clock")
+    switch(True)
+    assert not held.connected and VG not in A.hub.sessions
+    for ask in (lambda: held.run("show clock"), lambda: A.hub.session(VG), lambda: A._poll_traffic(VG),
+                lambda: A._in_use(A.hub.device_conf(VG))):
+        try:
+            ask()
+            raise SystemExit("it got through")
+        except A.RouterError as e:
+            assert "deactivated" in str(e), e
+    r = c.post("/api/command", json={"command": "show clock", "device": VG})
+    assert r.status_code == 502 and "deactivated" in r.get_json()["error"], r.data
+    assert listed("/api/devices", "devices")[VG]["off"] and VG not in listed("/api/monitoring", "devices")
+    ok(c.get(f"/api/state?device={VG}"))
+    assert listed("/api/backups", "devices")[VG]["versions"], "its backups stay readable"
+    assert VG not in [r["device"] for r in A.run_backups()]
+    assert VG not in [d["id"] for d in A.ios_devices()] and VG in [d["id"] for d in A.ios_devices(off=True)]
+    nodes = ok(c.get("/api/netmap"))["graph"]["nodes"]
+    assert [n["device_id"] for n in nodes if n["deactivated"]] == [VG], nodes
+    assert A.hub.default_id("router") == VG, "the phone pages must not turn to another router"
+    switch(False)
+    assert {**A.hub.device_conf(VG), "off": None} == {**before, "off": None}, "its settings are still there"
+    assert show(c, "show clock")["prompt"] == "BELL-VG#"
+    print("deactivate OK")
+
+
 def test_app_host(c):
     """The address baked into phone files is the configured one."""
     s = A.load_settings()
@@ -423,6 +458,7 @@ try:
     test_map(client)
     test_switch_ports(client)
     test_call_audit(client)
+    test_deactivate(client)
     test_app_host(client)
     test_sign_in()
     print("ALL PASS")

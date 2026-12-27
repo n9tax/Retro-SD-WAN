@@ -353,6 +353,13 @@ rate limiting). The outbound caller ID doubles as the inbound DID match.
 - Routers reach it by `59..$`-style peers; 15.0 has no trusted list, 15.1(2)T and later get us added.
 - An endpoint's `callerid` replaces the caller's number on calls coming in: only set it on phones.
 
+## Deactivated devices
+- `"off": true` on a device. `_in_use(conf)` in app.py is the one gate: `hub.session()`, the
+  settings getter of every session (so a held one can't log in again), `_tc_nmc`, `_poll_traffic`.
+  Anything new that reaches gear without a session must call it. `ios_devices()` leaves them out.
+- `hub.default_id()` still returns a deactivated one on purpose: the phone and billing pages mean
+  "the show router" by it and must fail rather than turn to another router.
+
 ## Log server — router/syslog.py, static/logs.js, Logs tab
 - UDP 514 (`syslog.port`), needs CAP_NET_BIND_SERVICE (install.sh always gives it now).
   Listener thread -> queue -> one write every 0.5 s. Level comes from the Cisco code if there
