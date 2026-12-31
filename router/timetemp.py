@@ -376,7 +376,7 @@ class Clock:
             have = {}
         same = {k: have.get(k) for k in want} == want
         said = {**phrases(), **({"words": line["words"]} if line["words"] else {})}
-        mine, was = self.pbx.own.clips(said, line["words"]) if line["own"] else {}, have.get("own") or {}
+        mine, was = self.pbx.own.clips(said, line["words"]) if line.get("own") else {}, have.get("own") or {}
         if same and have.get("words") == line["words"] and mine == was:
             return self._in_time(line, have)
         texts = {n: t for n, t in said.items() if n not in mine and

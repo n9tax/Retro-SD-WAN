@@ -1020,9 +1020,20 @@ def api_raw_config():
     return Response(hub.dev_state(dev)["raw_config"], mimetype="text/plain")
 
 
+def _address_of(dev):
+    """The IP address we connect to, "" over a serial cable."""
+    host = _dev_host(hub.device_conf(dev)) or ""
+    try:
+        return socket.gethostbyname(host) if host else ""
+    except OSError:
+        return host
+
+
 @app.route("/api/config/edit", methods=["POST"])
 def api_config_edit():
-    """Diff an edited running-config against the live one; preview or apply."""
+    """An edited running-config: preview or apply what was changed.
+    base: the text the edit began with. Only the difference to that is sent, so whatever changed on the
+    device in the meantime stays. Nothing is applied when it may cut us off, unless `force` says so."""
     dev = req_device()
     body = request.json or {}
     new_text = body.get("config", "")
@@ -1030,12 +1041,16 @@ def api_config_edit():
         return api_error("empty config", 400)
     refresh_state(dev)   # diff against what's on the box RIGHT NOW
     old_text = hub.dev_state(dev)["raw_config"]
-    cmds, warnings = confdiffmod.diff_configs(old_text, new_text)
+    base = body.get("base") or old_text
+    cmds, warnings = confdiffmod.diff_configs(base, new_text)
     if not cmds:
         return jsonify({"commands": [], "warnings": warnings,
                         "results": [], "errors": [], "ok": True})
-    if body.get("preview"):
-        return jsonify({"commands": cmds, "warnings": warnings})
+    if not confdiffmod.same(base, old_text):
+        warnings.insert(0, "the config changed on the device since you opened it; only your own edits are sent")
+    ask = confdiffmod.cutoff(old_text, cmds, _address_of(dev))
+    if body.get("preview") or (ask and not body.get("force")):
+        return jsonify({"commands": cmds, "warnings": warnings, "ask": ask})
     results, errors = hub.session(dev).apply_config(cmds, timeout=60)
     refresh_state(dev)
     return jsonify({"ok": not errors, "commands": cmds, "warnings": warnings,
@@ -1798,7 +1813,11 @@ def api_pbx_clock_own():
     POST a WAV of the whole list, read in one go."""
     style, words = request.args.get("style"), " ".join((request.args.get("words") or "").split())
     if request.method == "POST":
-        n = _pbx.own.put_all(style, words, request.get_data())
+        try:
+            n = _pbx.own.put_all(style, words, request.get_data())
+        except ValidationError as e:
+            print(f"[clock] recording refused: {e}", flush=True)
+            raise
         _pbx_log(f"recorded {n} pieces for the time and temperature line")
     return jsonify({"pieces": [{"id": p, "say": words if p == "words" else ownvoice.SAY[p], "names": ownvoice.names(p, words),
                                 "secs": _pbx.own.secs(p, words)} for p in ownvoice.pieces(style, words)]})
@@ -2811,6 +2830,10 @@ def api_switch_vlan():
     cmds = switchmod.generate_vlan_commands(body.get("id"),
                                             body.get("name"),
                                             delete=body.get("delete", False))
+    if body.get("delete") and not body.get("force"):
+        ask = confdiffmod.cutoff(refresh_state(dev)["raw_config"], cmds, _address_of(dev))
+        if ask:
+            return jsonify({"ok": False, "commands": cmds, "results": [], "errors": [], "ask": ask})
     results, errors = hub.session(dev).apply_config(cmds)
     return jsonify({"ok": not errors, "commands": cmds,
                     "results": results, "errors": errors})
@@ -4657,8 +4680,8 @@ def api_security_apply():
     elif section == "ssh":
         parsed = parsed_or_refresh(dev)
         aud = secmod.audit(parsed)
-        keyinfo = hub.session(dev).run("show crypto key mypubkey rsa", timeout=30)
-        have_keys = "Key name" in keyinfo or "Key Data" in keyinfo
+        have_keys = secmod.has_ssh_keys(hub.session(dev).run("show ip ssh", timeout=30),
+                                        hub.session(dev).run("show crypto key mypubkey rsa", timeout=30))
         cmds = secmod.generate_ssh_commands(
             body.get("domain") or aud.get("domain_name"),
             modulus=body.get("modulus", 2048),

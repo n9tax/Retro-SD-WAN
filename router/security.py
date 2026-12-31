@@ -72,6 +72,14 @@ def generate_password_commands(what):
     return cmds
 
 
+def has_ssh_keys(ip_ssh, keys):
+    """From "show ip ssh" and "show crypto key mypubkey rsa". A switch that made its own
+    web certificate has an RSA key too, but SSH can't use that one and says so."""
+    if "create RSA keys" in ip_ssh:
+        return False
+    return "SSH Enabled" in ip_ssh or "Key name" in keys or "Key Data" in keys
+
+
 def generate_ssh_commands(domain, modulus=2048, transport="ssh telnet",
                           need_domain=True, have_keys=False):
     """Enable SSHv2. transport: what vtys should accept afterwards.

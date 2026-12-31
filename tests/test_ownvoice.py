@@ -145,6 +145,9 @@ line = {"kind": "clock", "words": "Hi", "style": "short"}
 p.add_lines("5905", **line)
 p.clock.round()
 assert len(said()) == len(T.phrases()) + 1 and not p.read()["lines"][0]["own"], "recordings aren't used unless asked for"
+old = p.read()["lines"][0]
+del old["own"]                                      # a line saved before there were recordings
+p.clock._clips(old)
 p.edit_line("5905", **line, own=True)
 p.clock.round()
 assert said() == [] and size("words") > .7 and size("m40AM") > .6 and size("h04") < .3, "mine are in, the rest stayed"

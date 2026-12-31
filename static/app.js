@@ -2002,8 +2002,9 @@ function cfgEditMode(on) {
   $("#cfg-apply").hidden = !on;
   $("#cfg-cancel").hidden = !on;
 }
+let CFG_BASE = "";                                   // the text an edit began with
 $("#cfg-edit").addEventListener("click", () => {
-  $("#raw-editor").value = $("#raw-config").textContent;
+  CFG_BASE = $("#raw-editor").value = $("#raw-config").textContent;
   cfgEditMode(true);
 });
 $("#cfg-cancel").addEventListener("click", () => cfgEditMode(false));
@@ -2030,10 +2031,10 @@ async function playTerminal(results, hostname) {
 $("#cfg-preview").addEventListener("click", (e) =>
   busy(e.target, async () => {
     const r = await api("/api/config/edit", { body: {
-      config: $("#raw-editor").value, preview: true } });
+      config: $("#raw-editor").value, base: CFG_BASE, preview: true } });
     $("#cfg-term").textContent = "";
     if (!r.commands.length) { termLine("(no changes detected)"); return; }
-    r.warnings.forEach((w) => termLine("! " + w, "err"));
+    r.warnings.concat(r.ask || []).forEach((w) => termLine("! " + w, "err"));
     termLine("--- would apply " + r.commands.length + " command(s): ---");
     r.commands.forEach((c) => termLine(c, "prm"));
   })
@@ -2041,8 +2042,16 @@ $("#cfg-preview").addEventListener("click", (e) =>
 $("#cfg-apply").addEventListener("click", (e) =>
   busy(e.target, async () => {
     if (!confirm("Apply your edits to the running config now?")) return;
-    const r = await api("/api/config/edit", { body: {
-      config: $("#raw-editor").value } });
+    const edit = { config: $("#raw-editor").value, base: CFG_BASE };
+    let r = await api("/api/config/edit", { body: edit });
+    if (r.ask?.length && !r.results) {
+      if (!confirm("NOTHING IS SENT YET. This could cut the app off from the device or leave ports dead:\n\n" + r.ask.join("\n") + "\n\nSend it anyway?")) {
+        $("#cfg-term").textContent = "";
+        r.ask.forEach((w) => termLine("! " + w, "err"));
+        return termLine("--- nothing was sent ---");
+      }
+      r = await api("/api/config/edit", { body: { ...edit, force: true } });
+    }
     $("#cfg-term").textContent = "";
     r.warnings.forEach((w) => termLine("! " + w, "err"));
     if (!r.commands.length) { termLine("(no changes detected)"); return; }
@@ -2197,7 +2206,11 @@ async function loadSwitch() {
     b.addEventListener("click", async () => {
       if (!confirm(`Delete VLAN ${b.dataset.vlandel}?`)) return;
       try {
-        await api("/api/switch/vlan", { body: { id: Number(b.dataset.vlandel), delete: true } });
+        const gone = { id: Number(b.dataset.vlandel), delete: true }, r = await api("/api/switch/vlan", { body: gone });
+        if (r.ask?.length) {
+          if (!confirm("NOT DELETED YET.\n\n" + r.ask.join("\n") + "\n\nDelete it anyway?")) return;
+          await api("/api/switch/vlan", { body: { ...gone, force: true } });
+        }
         toast("VLAN deleted");
         await loadSwitch();
       } catch (e) { toast(e.message, true); }

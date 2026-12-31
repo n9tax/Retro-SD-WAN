@@ -709,3 +709,4 @@ td.ca-cell { font-weight: 600; }
 /* a menu's keys, laid out like the phone's */
 .pf-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(17em, 1fr)); gap: .4em 1em; max-width: 60em; margin: .6em 0; }
 .pf-keys b { display: inline-block; width: 1.2em; }
+#px-own-told.own-wrong { color: var(--red); font-weight: 600; font-size: 1rem; }

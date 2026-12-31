@@ -176,7 +176,8 @@ $("#px-own-file").addEventListener("change", async (e) => {
   const files = [...e.target.files], told = $("#px-own-told"), wrong = [];
   let done = 0;
   if (!files.length) return;
-  told.textContent = "reading…";
+  told.classList.remove("own-wrong");
+  told.textContent = "Working on it… the result shows here.";
   try {
     if (PX_FOR === "long") { await pxOwnSend("", files[0]); done = PX_OWN.length; } else if (PX_FOR !== "many") { await pxOwnSend(PX_FOR, files[0]); done = 1; } else {
       for (const f of files) {
@@ -188,7 +189,8 @@ $("#px-own-file").addEventListener("change", async (e) => {
     }
   } catch (x) { wrong.push(x.message); }
   if (done) $("#px-own").checked = true;
-  told.textContent = [done ? `${done} piece${done === 1 ? "" : "s"} in. Listen with Play or Hear it, then press Save.` : "", ...wrong].filter(Boolean).join(" · ");
+  told.textContent = [done ? `${done} piece${done === 1 ? "" : "s"} in. Listen with Play or Hear it, then press Save.` : "", ...(wrong.length ? [`${done ? "Not used" : "Refused, nothing was changed"}: ${wrong[0]}`, ...wrong.slice(1)] : [])].filter(Boolean).join(" · ");
+  told.classList.toggle("own-wrong", wrong.length > 0);
   await pxOwnLoad().catch(() => {});
 });
 $("#px-own-list").addEventListener("click", async (e) => {

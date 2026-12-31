@@ -359,4 +359,12 @@ GigabitEthernet0/1 is down, line protocol is down (notconnect)
 
 
 test_fleet()
+
+from router.security import generate_ssh_commands, has_ssh_keys          # noqa: E402
+OFF = "SSH Disabled - version 1.99\n%Please create RSA keys to enable SSH (and of atleast 768 bits for SSH v2).\n"
+WEB = "Key name: TP-self-signed-1234567890\nKey type: RSA KEYS\n Key Data:\n"      # the web page's, no use to SSH
+assert not has_ssh_keys(OFF, WEB) and not has_ssh_keys(OFF, "") and not has_ssh_keys("% Invalid input", "")
+assert not has_ssh_keys("SSH Disabled - version 1.99\n%Please create RSA keys (of atleast 768 bits size) to enable SSH v2.", "")
+assert has_ssh_keys("SSH Enabled - version 1.99\n", WEB) and has_ssh_keys("SSH Enabled - version 2.0\n", "")
+assert any(c.startswith("crypto key generate") for c in generate_ssh_commands("example.net", have_keys=has_ssh_keys(OFF, WEB)))
 print("ALL PASS")

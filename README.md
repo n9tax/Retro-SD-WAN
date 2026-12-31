@@ -84,6 +84,8 @@ show-floor jobs:
   `conf t` and configure; the prompt follows the mode you're in
   (`reload`/`erase` are blocked).
 - **Raw config** — view and download a backup of the running-config.
+  Edit it as text: only your own edits are sent, trunk VLAN lists are changed with `add` and
+  `remove`, and you are asked again when a change could cut the app off or leave ports dead.
 - **Themes** — Dark, Light or Borland (blue, text-mode font), picked in the header
   and remembered per browser.
 - **Save to NVRAM** button = `write memory`. Nothing is saved to startup-config
@@ -494,7 +496,7 @@ tests/               run against a fake Cisco network, no hardware needed
 
 ```sh
 .venv/bin/python tests/test_app.py       # also test_backend, test_backup, test_snmp, test_ssh_diag,
-                                         # test_callaudit, test_hangup, test_tc
+                                         # test_callaudit, test_hangup, test_tc, test_confdiff
 node tests/test_layout.js
 node tests/test_wiring.js
 node tests/test_mapmerge.js
