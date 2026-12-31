@@ -47,8 +47,8 @@ async function busy(btn, fn) {
 }
 
 // ---------- tabs ----------
-// the initials top right open a page like the tabs do
-const TAB_BUTTONS = "#tabs button, #btn-avatar";
+// the initials and the server badge top right open a page like the tabs do
+const TAB_BUTTONS = "#tabs button, #btn-avatar, #twin-badge";
 const activeTab = () => $$(TAB_BUTTONS).find((b) => b.classList.contains("active"))?.dataset.tab;
 $$(TAB_BUTTONS).forEach((b) =>
   b.addEventListener("click", () => {

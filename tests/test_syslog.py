@@ -235,3 +235,11 @@ test_store()
 test_plan()
 test_app()
 print("ALL PASS")
+
+# the other server of a pair goes on getting the log, anybody else doesn't
+from router import syslog as SL  # noqa: E402
+RUNS = "interface Loopback0\n ip address 192.0.2.7 255.255.255.255\n!\nlogging source-interface Loopback0\nlogging 192.0.2.1\nlogging host 192.0.2.2\nlogging 192.0.2.3\n"
+p = SL.plan(RUNS, "192.0.2.7", "192.0.2.1", "192.0.2.2")
+assert p["commands"] == ["no logging 192.0.2.3"] and p["gone"] == ["192.0.2.3"], p
+assert SL.plan(RUNS, "192.0.2.7", "192.0.2.1")["gone"] == ["192.0.2.2", "192.0.2.3"]
+print("pair OK")

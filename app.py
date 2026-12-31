@@ -47,6 +47,7 @@ from router import history as historymod
 from router import linetest as linemod
 from router import logins as loginsmod
 from router import netmap as netmapmod
+from router import twin as twinmod
 from router import pbx as pbxmod
 from router import pbxaudio
 from router import callflow
@@ -278,6 +279,16 @@ class DeviceHub:
         with self.lock:
             self.state.pop(dev_id, None)
 
+    def let_go(self):
+        """Log out of everything, for now: a router has only a few lines, and the
+        other server needs them."""
+        with self.lock:
+            sessions = list(self.sessions.values())
+            self.sessions.clear()
+        for s in sessions:
+            s.closed = True
+            threading.Thread(target=getattr(s, "hang_up", s.disconnect), daemon=True).start()
+
     def close_all(self):
         """The app is stopping: log out of every device, all at once.
 
@@ -440,7 +451,7 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   SESSION_COOKIE_SECURE=bool(
                       load_settings().get("https", {}).get("enabled")))
 _login_limiter = authmod.LoginLimiter(max_failures=5, window_sec=300)
-_PUBLIC_PATHS = {"/login.html", "/api/login", "/style.css", "/theme.js",
+_PUBLIC_PATHS = {twinmod.PATH, "/login.html", "/api/login", "/style.css", "/theme.js",
                  "/fonts/WebPlus_IBM_VGA_8x16.woff"}
 # Phones and the router fetch provisioning/media files unauthenticated, and
 # so do the phones' XML service screens — a phone has nowhere to type a
@@ -863,7 +874,8 @@ def api_logs_settings():
 
 @app.route("/api/logs/point", methods=["POST"])
 def api_logs_point():
-    """{device, preview}: let a device send its log here, and nowhere else. Saved
+    """{device, preview}: let a device send its log here, and nowhere else but to the
+    other server of a pair. Saved
     once one of its messages has come in, unless that would also save changes
     somebody made earlier and hasn't saved."""
     if no := _need_admin():
@@ -886,7 +898,7 @@ def api_logs_point():
     else:
         sess.retry_now()
         running = sess.run("show running-config", timeout=90)
-        p = syslogmod.plan(running, host, me)
+        p = syslogmod.plan(running, host, me, _twin.partner())
         cmds = p["commands"]
         waiting = syslogmod.unsaved(running, sess.run("show startup-config", timeout=90))
         if b.get("preview"):
@@ -2201,7 +2213,7 @@ class Collector:
             mon = s["monitoring"]
             interval = max(15, int(mon.get("interval_sec", 60)))
             t0 = time.time()
-            if mon.get("background", True):
+            if mon.get("background", True) and not _twin.quiet():
                 _history.retention.update({k: mon[k] for k in
                                            ("raw_hours", "min5_days", "hour_days") if k in mon})
                 try:
@@ -4194,7 +4206,7 @@ class LineWatcher:
             try:
                 s = load_settings()
                 wait = max(10, int(s["monitoring"].get("lines_sec", 20)))
-                if s["monitoring"].get("background", True):
+                if s["monitoring"].get("background", True) and not _twin.quiet():
                     due = [d["id"] for d in ios_devices(s) if d.get("role") == "router"
                            and self.not_before.get(d["id"], 0) <= t0]
                     threads = [threading.Thread(target=self.look, args=(d,), daemon=True) for d in due]
@@ -4949,7 +4961,7 @@ class BackupScheduler:
     def next_due(s=None):
         s = s or load_settings()
         b = s["backups"]
-        if not b.get("enabled", True):
+        if not b.get("enabled", True) or _twin.quiet():
             return None
         last = _backups.state().get("_run", {}).get("t", 0)
         return last + float(b.get("interval_hours", 24)) * 3600
@@ -5136,6 +5148,84 @@ def api_settings():
     return jsonify(_masked(load_settings()))
 
 
+# ---------------- home and show server ----------------
+
+# what each of the two keeps for itself: its own address and web page
+_OWN_SETTINGS = ("app_host", "listen", "https")
+
+
+def _shared_settings():
+    return {k: v for k, v in load_settings().items() if k not in _OWN_SETTINGS}
+
+
+def _keep_shared(d):
+    mine = load_settings()
+    save_settings({**{k: v for k, v in d.items() if k not in _OWN_SETTINGS}, **{k: mine[k] for k in _OWN_SETTINGS if k in mine}})
+
+
+def _twin_changed(name, before, after):
+    """A document was replaced by the other server's: drop what is known from the old one."""
+    if name == "lines":
+        _lines.reload()
+    elif name == "config":
+        old, new = ({d["id"]: d for d in c.get("devices", [])} for c in (before, after))
+        for i in old:
+            if old[i] != new.get(i):
+                hub.forget_device(i)
+        _autopoll.configure(load_settings())
+
+
+def _twin_docs():
+    D, path = twinmod.Doc, lambda n: os.path.join(DATA_DIR, n + ".json")
+    return {"config": D(CONFIG_PATH, {}, load=_shared_settings, save=_keep_shared),
+            "users": D(path("users"), {"users": {}}, lock=_users._lock, mode=0o600),
+            "radius": D(path("radius"), {}, lock=_radius_store.lock, mode=0o600),
+            "showmap": D(path("showmap"), {"maps": []}, lock=_showmaps.lock),
+            "phonebook": D(path("phonebook"), {"books": []}, lock=_phonebooks.lock),
+            "directory": D(DIRECTORY_PATH, []),
+            # found by looking at the gear: home's version stands, there is nothing to decide
+            "netmap": D(NETMAP_PATH, {}, lock=_netmap_file_lock, oneway=True),
+            "lines": D(path("lines"), {}, lock=_lines.lock, oneway=True),
+            "callaudit": D(AUDIT_PATH, {}, oneway=True)}
+
+
+_twin = twinmod.Twin(DATA_DIR, _twin_docs(), twinmod.Media(MEDIA_DIR), changed=_twin_changed, standby=hub.let_go,
+                     names=lambda: {d["id"]: d.get("name") or d["id"] for d in load_settings()["devices"]})
+
+
+@app.route(twinmod.PATH, methods=["POST"])
+def api_twin_sync():
+    """The show server asks. Not signed in: its question is sealed with the shared key."""
+    try:
+        return Response(_twin.answer(request.get_data(), request.remote_addr), mimetype="application/octet-stream")
+    except (PermissionError, KeyError, ValueError):
+        return api_error("not the show server", 403)
+
+
+@app.route("/api/twin", methods=["GET", "POST"])
+def api_twin():
+    if request.method == "POST":
+        if (no := _need_admin()):
+            return no
+        b = request.json or {}
+        _twin.setup(b.get("role") or "", b.get("peer"), b.get("key"))
+    st = _twin.status()
+    st["admin"] = bool((g.user or {}).get("admin"))
+    if st["admin"] and request.values.get("key"):
+        st["key"] = _twin.conf()["key"]
+    return jsonify(st)
+
+
+@app.route("/api/twin/decide", methods=["POST"])
+def api_twin_decide():
+    """{take: [ids], leave: [ids]}: what was changed at the show"""
+    if (no := _need_admin()):
+        return no
+    b = request.json or {}
+    wrong = _twin.decide(b.get("take") or [], b.get("leave") or [])
+    return jsonify({**_twin.status(), "admin": True, "wrong": wrong})
+
+
 # ---------------- CDR autopoller ----------------
 
 class AutoPoller:
@@ -5158,7 +5248,7 @@ class AutoPoller:
         while True:
             self._wake.wait(self.interval if self.enabled else 5)
             self._wake.clear()
-            if not self.enabled:
+            if not self.enabled or _twin.quiet():
                 continue
             try:
                 if hub.device_conf(hub.default_id("router")).get("off"):
@@ -5190,7 +5280,7 @@ def _ssl_context(s):
 def _first_connect():
     try:
         rid = next((d["id"] for d in ios_devices() if d.get("role") == "router"), None)
-        if rid:
+        if rid and not _twin.quiet():
             print(f"Router connected: {hub.session(rid).connect()}", flush=True)
     except Exception as e:
         print(f"Router not connected yet: {e}", flush=True)
@@ -5210,6 +5300,7 @@ if __name__ == "__main__":
     _backup_scheduler.start()
     _line_watcher.start()
     _pbx.clock.start()
+    _twin.start()
     if _radius_store.read()["enabled"]:
         _radius.start()
         print("RADIUS server: " + (_radius.error or "on"), flush=True)

@@ -38,6 +38,7 @@ const TAB_LOADERS = {
   config: loadRaw,
   backups: loadBackups,
   account: loadAccount,
+  twin: loadTwin,
   settings: async () => { await loadSettings(); loadUnifi().catch(() => {}); },
 };
 
@@ -56,6 +57,8 @@ const TAB_LOADERS = {
     }
   } catch (e) { toast(e.message, true); }
   setInterval(() => loadState().catch(() => {}), 30000);
+  loadTwin().catch(() => {});
+  setInterval(() => loadTwin().catch(() => {}), 20000);
   setInterval(() => loadDevices().catch(() => {}), 30000);   // another browser may have added one
   extTimer = setInterval(extTick, 3000);
   trSchedule();

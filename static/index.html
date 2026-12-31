@@ -27,6 +27,7 @@
       <option value="light">Light</option>
       <option value="borland">Borland</option>
     </select>
+    <button id="twin-badge" class="badge" data-tab="twin" title="Home and show server" hidden></button>
     <button id="btn-avatar" class="avatar" data-tab="account" title="Your account">?</button>
   </div>
 </header>
@@ -1769,6 +1770,37 @@
     </div>
   </section>
 
+  <section id="tab-twin" class="tab">
+    <div class="panel">
+      <h2>Home and show server</h2>
+      <p id="tw-state"></p>
+      <div id="tw-list"></div>
+      <div id="tw-buttons" class="btn-row" hidden>
+        <button id="tw-take" class="accent">Take the checked ones</button>
+        <button id="tw-leave" class="danger">Throw the checked ones away</button>
+      </div>
+    </div>
+    <div class="panel" id="tw-setup" hidden>
+      <h2>Setup</h2>
+      <p class="hint">Two copies of this app, one at home and one that travels. While the show
+        server can reach the home server it is on standby: it copies home's devices, circuits,
+        maps, directories, accounts, RADIUS logins and audio files, and doesn't poll or back up
+        the gear. When home stops answering for two minutes it takes over by itself. Each server
+        keeps its own phone system, logs and traffic history.</p>
+      <form id="tw-form" class="form-row">
+        <label>This server is
+          <select id="tw-role"><option value="">on its own</option><option value="home">the home server</option>
+            <option value="show">the show server</option></select></label>
+        <label id="tw-peer-l">Home server's address <input id="tw-peer" placeholder="192.0.2.5:8080" style="width:14em"></label>
+        <label id="tw-key-l">Key from the home server <input id="tw-key" type="password" autocomplete="off" placeholder="(kept if blank)" style="width:16em"></label>
+        <button class="accent small">Save</button>
+      </form>
+      <div class="btn-row"><button id="tw-show-key" class="small">Show the key</button></div>
+      <p id="tw-key-out" class="mono" hidden></p>
+      <p class="hint" style="margin-bottom:0">Set up the home server first: it makes the key.
+        The first copy replaces what the show server has.</p>
+    </div>
+  </section>
   <section id="tab-account" class="tab">
     <div class="panel" id="ac-first" hidden>
       <h2>Sign-in is off</h2>
@@ -1815,6 +1847,7 @@
           <input id="ac-apphost" placeholder="this page's address" style="width:12em"></label>
         <label class="checkbox"><input id="ac-https" type="checkbox"> serve over HTTPS (self-signed, needs app restart)</label>
         <button id="ac-web-save" class="accent small">Save</button>
+        <button id="ac-twin" class="small">Home and show server…</button>
       </div>
       <p class="hint" style="margin-bottom:0">Phones and the router fetch their files without signing
         in; they have nowhere to type a password.</p>
@@ -1877,6 +1910,7 @@
 <script src="backups.js"></script>
 <script src="callaudit.js"></script>
 <script src="account.js"></script>
+<script src="twin.js"></script>
 <script src="tcsettings.js"></script>
 <script src="radius.js"></script>
 <script src="logs.js"></script>

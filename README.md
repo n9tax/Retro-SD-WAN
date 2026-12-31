@@ -351,6 +351,23 @@ routers and switches. Switch it on in the **RADIUS** tab (admins only). It liste
 The gear needs to reach this machine over the network: with the server down nobody on the
 list can sign in, only the devices' own users.
 
+## Home and show server
+
+Two copies of the app, one that stays home and one that travels with the show. Set it up under
+the initials, **Home and show server**: the home server first (it makes a key), then the show
+server with home's address and that key.
+
+- While the show server reaches the home server it is on **standby**: every 20 seconds it takes
+  over home's devices, circuits, maps, directories, accounts, RADIUS logins and audio files. It
+  doesn't poll or back up the gear. Its RADIUS and log servers run all the time, as the second
+  ones for your gear.
+- Without an answer for two minutes it is **in charge**, by itself.
+- Back home, whatever was changed on it is listed on the home server. Take or throw away each
+  change; then both are the same again. Changes on both sides to different things don't clash.
+- Each server keeps its own phone system, logs, billing, backups and traffic history. The network
+  map, line marks and the last call audit always come from home.
+- Both need the same version of the app. What they say to each other is encrypted with the key.
+
 ## Phone System
 
 With Asterisk on the same server, **Phone System** appears in the device list at the top. It holds

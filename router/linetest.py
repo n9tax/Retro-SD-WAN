@@ -240,8 +240,11 @@ class Marks:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
+        self.reload()
+
+    def reload(self):
         try:
-            with open(path) as f:
+            with open(self.path) as f:
                 self.d = json.load(f)
         except (OSError, ValueError):
             self.d = {}

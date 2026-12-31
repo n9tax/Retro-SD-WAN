@@ -710,3 +710,12 @@ td.ca-cell { font-weight: 600; }
 .pf-keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(17em, 1fr)); gap: .4em 1em; max-width: 60em; margin: .6em 0; }
 .pf-keys b { display: inline-block; width: 1.2em; }
 #px-own-told.own-wrong { color: var(--red); font-weight: 600; font-size: 1rem; }
+
+/* home and show server */
+button.badge { cursor: pointer; font-family: inherit; }
+button.badge:not(.on):not(.off) { border: 1px solid var(--muted); color: var(--muted); background: transparent; }
+.tw-item { display: flex; flex-direction: row; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--line); cursor: pointer; }
+.tw-item .hint { margin: 2px 0 0; overflow-wrap: anywhere; }
+.tw-kind { font-size: 12px; margin-left: 6px; color: var(--muted); }
+.tw-kind.tw-new { color: var(--green); }
+.tw-kind.tw-removed { color: var(--red); }

@@ -282,17 +282,18 @@ def unsaved(running, startup):
     return list((b - a).elements()) + ["no " + l.strip() for l in (a - b).elements()]
 
 
-def plan(running, host, server):
+def plan(running, host, server, keep=None):
     """-> {"commands", "undo", "gone": addresses it stops sending to}. host: the
     address the app knows the device by; its messages come from it from now on,
-    or nobody could tell whose they are."""
+    or nobody could tell whose they are. keep: the other server of a pair, which
+    may go on getting them."""
     running = running.replace("\r", "")
     iface = _interface(running, host)
     if not iface:
         raise ValidationError(f"no interface of this device has the address {host}")
     now = [l.strip() for l in _SENDS.findall(running)]
     mine = [l for l in now if re.fullmatch(rf"logging (host )?{re.escape(server)}", l)]
-    other = [l for l in now if l not in mine]
+    other = [l for l in now if l not in mine and not (keep and sends_to(l) == [keep])]
     one = lambda rx: (re.search(rf"(?m)^{rx}\s*$", running) or [None, None])[1]         # noqa: E731
     src, trap = one(r"logging source-interface (\S+)"), one(r"logging trap (\S+)")
     cmds, undo = [], []
